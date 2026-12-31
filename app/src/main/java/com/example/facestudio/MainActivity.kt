@@ -106,7 +106,7 @@ fun Studio() {
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Face Studio", fontSize = 34.sp, fontWeight = FontWeight.Black,
             style = TextStyle(brush = Accent))
-        Text("Swap heads, backgrounds and outfit colors. Everything runs on your phone.",
+        Text("Swap faces with AI, change backgrounds and outfit colors. Everything runs on your phone.",
             color = Muted, fontSize = 14.sp)
         Spacer(Modifier.height(4.dp))
 
@@ -118,12 +118,12 @@ fun Studio() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Badge(2, faces.isNotEmpty())
                 Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                    Text("New heads", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("New faces", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     Text(when {
                         media == null -> "Optional · pick a video or photo first"
                         scanning -> "Finding people…"
                         people.isEmpty() -> "No faces found"
-                        else -> "${people.size} ${if (people.size == 1) "person" else "people"} found · tap one to give them a new head (use a photo that shows the whole head)"
+                        else -> "${people.size} ${if (people.size == 1) "person" else "people"} found · tap one to give them a new face (use a sharp, front-facing photo)"
                     }, color = Muted, fontSize = 13.sp)
                 }
                 if (scanning) CircularProgressIndicator(Modifier.size(22.dp), color = Color(0xFFEC4899), strokeWidth = 2.5.dp)
@@ -190,6 +190,7 @@ fun Studio() {
         }
         if (busy) Text("You can leave the app — it keeps rendering. Progress is in your notifications.",
             color = Muted, fontSize = 13.sp)
+        if (busy) status?.let { Text(it, color = Muted, fontSize = 13.sp) }
         if (busy) LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
             color = Color(0xFFEC4899), trackColor = CardBg)
         status?.takeIf { !busy && !scanning }?.let { s ->
@@ -244,9 +245,11 @@ class Result(val message: String, val uri: Uri?, val video: Boolean)
 fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bitmap>, bg: Bitmap?, hue: Int?,
              onProgress: (Float) -> Unit): Result {
     val isVideo = ctx.contentResolver.getType(media)?.startsWith("video") == true
+    ensureAi(ctx) { f -> Job.status = "Downloading the AI models (about 790 MB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+    Job.status = null; onProgress(0f)
     Engine(ctx, video = isVideo).use { eng ->
         val sources = faces.mapValues { (k, b) -> eng.makeSource(b) ?: return Result("No face found in the photo for Person ${k + 1}", null, false) }
-        try {
+        run {
             eng.startTracks(people, sources)
             val bgMat = bg?.let { eng.toRgb(it) }
             return if (isVideo) {
@@ -257,7 +260,7 @@ fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bit
                 f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 Result("Done! Saved to Pictures/FaceStudio 🎉", save(ctx, f, false), false)
             }
-        } finally { sources.values.forEach { it.release() } }
+        }
     }
 }
 

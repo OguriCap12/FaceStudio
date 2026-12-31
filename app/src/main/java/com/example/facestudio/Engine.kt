@@ -147,26 +147,13 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     fun makeSource(input: Bitmap): SourceFace? {
         val bmp = shrink(argb(input), 1536)
         val pts = detect(bmp).maxByOrNull { p -> p.maxOf { it.x } - p.minOf { it.x } } ?: return null
-        val sub = Subdiv2D(Rect(0, 0, bmp.width, bmp.height))
-        pts.forEach { sub.insert(it) }
-        val tl = MatOfFloat6(); sub.getTriangleList(tl)
-        val a = tl.toArray(); val tris = mutableListOf<IntArray>()
-        for (i in a.indices step 6) {
-            val idx = IntArray(3) { k -> nearest(pts, a[i + 2 * k].toDouble(), a[i + 2 * k + 1].toDouble()) }
-            if (idx.all { it >= 0 } && idx.distinct().size == 3) tris += idx
-        }
-        // Drawn far parts first, nose last: on a turned head the far cheek must not paint over the nose.
-        val nose = pts[NOSE_TIP]
-        tris.sortByDescending { t -> t.sumOf { hypot(pts[it].x - nose.x, pts[it].y - nose.y) } }
-        val img = toRgb(bmp); val seg = segment(bmp, img.size())
-        return headSource(img, seg, pts, tris).also { img.release(); seg.release() }
+        val img = toRgb(bmp)
+        return ai().identity(img, pts).also { img.release() }
     }
 
-    private fun nearest(p: List<Point>, x: Double, y: Double): Int {
-        var best = -1; var bd = 0.25
-        p.forEachIndexed { i, q -> val dd = (q.x - x) * (q.x - x) + (q.y - y) * (q.y - y); if (dd < bd) { bd = dd; best = i } }
-        return best
-    }
+    private val aiDir = File(ctx.filesDir, "ai")
+    private var aiSwap: AiSwap? = null
+    private fun ai() = aiSwap ?: AiSwap(aiDir, Runtime.getRuntime().availableProcessors()).also { aiSwap = it }
 
     // ---------- tracking ----------
 
@@ -229,12 +216,12 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     // ---------- one frame ----------
 
     /** fixed: face positions per person worked out beforehand (video), else found in this picture.
-     *  pose and fade (video): per person, the smoothed head pose and how strongly the new head is shown. */
+     *  fade (video): per person, how strongly the new face is shown. */
     fun process(input: Bitmap, bg: Mat?, hue: Int?, fixed: List<List<Point>?>? = null,
-                pose: List<DoubleArray?>? = null, fade: List<Double>? = null): Bitmap {
+                fade: List<Double>? = null): Bitmap {
         val bmp = argb(input)
         val frame = toRgb(bmp)
-        val needSeg = bg != null || hue != null || tracks.any { it.source != null }
+        val needSeg = bg != null || hue != null
         val segMask = if (needSeg) segment(bmp, frame.size()) else null
         if (fixed == null) updateTracks(bmp, null)
         tracks.forEachIndexed { k, t ->
@@ -242,7 +229,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
             val p = if (fixed != null) fixed[k] else t.pts?.takeIf { t.missed == 0 }
             if (p != null) {
                 val f = fade?.get(k) ?: 1.0
-                swapHead(frame, s, p, pose?.get(k) ?: headPose(s.pts, p), segMask, t.look, f)
+                ai().swap(frame, p, s, f)
             } else t.look.color = null // after a cut or gap, start from the new picture's colour
         }
         if (hue != null && segMask != null) recolor(frame, segMask, hue)
@@ -326,14 +313,10 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
                 onProgress(.4f * (i + 1) / n)
             }
             val smooth = path.map { clean(it, max(5, fps / 4)).also { _ -> it.fill(null) } } // bridge up to a quarter second
-            // head pose per person, from the smoothed points (photo -> tracking size), smoothed harder so the hair never wobbles
-            val poses = tracks.mapIndexed { k, t -> val src = t.source
-                smoothPoses(Array(n) { i -> if (src == null) null else smooth[k][i]?.let { headPose(src.pts, unflat(it, 1.0, 1.0)) } }) }
             val p0 = if (swapping) .4f else 0f
             frames(mmr, n, hd = true) { i, f ->
                 val sx = f.width.toDouble() / tw; val sy = f.height.toDouble() / th
                 val res = process(f, bg, hue, smooth.map { a -> a[i]?.let { unflat(it, sx, sy) } },
-                    poses.map { a -> a[i]?.let { q -> doubleArrayOf(q[0] * sx, q[1] * sx, q[2] * sx, q[3] * sy, q[4] * sy, q[5] * sy) } },
                     smooth.map { a -> fadeAt(a, i) })
                 val w = writer ?: Mp4Writer(out, res.width, res.height, fps, ctx, uri).also { writer = it }
                 w.write(res); res.recycle()
@@ -366,5 +349,5 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         Utils.matToBitmap(rgba, b); rgba.release(); return b
     }
 
-    override fun close() { still.close(); tracker?.close(); seg?.close() }
+    override fun close() { still.close(); tracker?.close(); seg?.close(); aiSwap?.close() }
 }
