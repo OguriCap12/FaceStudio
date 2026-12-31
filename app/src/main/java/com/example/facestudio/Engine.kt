@@ -82,7 +82,9 @@ class Engine(ctx: Context) : AutoCloseable {
         return toBitmap(frame).also { frame.release() }
     }
 
-    private fun swapFace(frame: Mat, bmp: Bitmap) {
+    // ---- END OF PART 1 ----
+
+        private fun swapFace(frame: Mat, bmp: Bitmap) {
         val src = srcFace ?: return
         val dst = landmarks(bmp) ?: return
         val warped = Mat.zeros(frame.size(), frame.type())
@@ -164,4 +166,20 @@ class Engine(ctx: Context) : AutoCloseable {
         return Bitmap.createScaledBitmap(b, (b.width * s).toInt() / 2 * 2, (b.height * s).toInt() / 2 * 2, true)
     }
 
-    private fun a
+    private fun argb(b: Bitmap) = if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false)
+
+    fun toRgb(b: Bitmap): Mat {
+        val m = Mat(); Utils.bitmapToMat(argb(b), m)
+        Imgproc.cvtColor(m, m, Imgproc.COLOR_RGBA2RGB); return m
+    }
+
+    private fun toBitmap(m: Mat): Bitmap {
+        val rgba = Mat(); Imgproc.cvtColor(m, rgba, Imgproc.COLOR_RGB2RGBA)
+        val b = Bitmap.createBitmap(m.cols(), m.rows(), Bitmap.Config.ARGB_8888)
+        Utils.matToBitmap(rgba, b); rgba.release(); return b
+    }
+
+    override fun close() { faces.close(); segmenter.close() }
+}
+// ---- END OF FILE ----
+    
