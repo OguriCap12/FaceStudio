@@ -10,10 +10,20 @@ import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,55 +41,148 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         OpenCVLoader.initLocal()
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { Surface { Studio() } } }
+        enableEdgeToEdge()
+        setContent { MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Bg)) { Studio() } }
     }
 }
+
+private val Bg = Color(0xFF0E0B16)
+private val CardBg = Color(0xFF1A1626)
+private val Muted = Color(0xFF9A93AD)
+private val Accent = Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFFEC4899)))
+private val Presets = listOf(0f, 15f, 30f, 60f, 90f, 120f, 150f, 170f)
 
 @Composable
 fun Studio() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var media by remember { mutableStateOf<Uri?>(null) }
+    var mediaThumb by remember { mutableStateOf<Bitmap?>(null) }
+    var isVideo by remember { mutableStateOf(false) }
     var face by remember { mutableStateOf<Bitmap?>(null) }
     var bg by remember { mutableStateOf<Bitmap?>(null) }
     var recolor by remember { mutableStateOf(false) }
-    var hue by remember { mutableFloatStateOf(100f) }
+    var hue by remember { mutableFloatStateOf(120f) }
     var progress by remember { mutableFloatStateOf(0f) }
     var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Pick a video (up to 5 s) or a photo") }
+    var status by remember { mutableStateOf<String?>(null) }
 
-    val pickMedia = rememberLauncherForActivityResult(PickVisualMedia()) { media = it }
+    val pickMedia = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
+        if (u != null) {
+            media = u; status = null
+            isVideo = ctx.contentResolver.getType(u)?.startsWith("video") == true
+            mediaThumb = runCatching {
+                if (isVideo) ctx.contentResolver.loadThumbnail(u, android.util.Size(256, 256), null) else loadBitmap(ctx, u)
+            }.getOrNull()
+        }
+    }
     val pickFace = rememberLauncherForActivityResult(PickVisualMedia()) { it?.let { u -> face = loadBitmap(ctx, u) } }
     val pickBg = rememberLauncherForActivityResult(PickVisualMedia()) { it?.let { u -> bg = loadBitmap(ctx, u) } }
     val img = PickVisualMediaRequest(PickVisualMedia.ImageOnly)
 
-    Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Face Studio", style = MaterialTheme.typography.headlineMedium)
-        Button({ pickMedia.launch(PickVisualMediaRequest(PickVisualMedia.ImageAndVideo)) }) {
-            Text(if (media == null) "1. Pick video or photo" else "✓ Media picked")
+    Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding().navigationBarsPadding()
+        .verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("Face Studio", fontSize = 34.sp, fontWeight = FontWeight.Black,
+            style = TextStyle(brush = Accent))
+        Text("Swap faces, backgrounds and outfit colors. Everything runs on your phone.",
+            color = Muted, fontSize = 14.sp)
+        Spacer(Modifier.height(4.dp))
+
+        Step(1, "Your video or photo", if (media == null) "Video up to $MAX_SECONDS s, or any photo"
+            else if (isVideo) "Video ready" else "Photo ready", media != null, mediaThumb, required = true) {
+            pickMedia.launch(PickVisualMediaRequest(PickVisualMedia.ImageAndVideo))
         }
-        Button({ pickFace.launch(img) }) { Text(if (face == null) "2. Character face (optional)" else "✓ Face set") }
-        face?.let { Image(it.asImageBitmap(), null, Modifier.size(96.dp)) }
-        Button({ pickBg.launch(img) }) { Text(if (bg == null) "3. New background (optional)" else "✓ Background set") }
-        bg?.let { Image(it.asImageBitmap(), null, Modifier.size(96.dp)) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(recolor, { recolor = it }); Text("  Change clothes color")
-        }
-        if (recolor) {
-            Slider(hue, { hue = it }, valueRange = 0f..179f)
-            Box(Modifier.size(40.dp).background(Color.hsv(hue * 2f, 0.8f, 0.9f)))
-        }
-        Button(enabled = media != null && !busy, onClick = {
-            busy = true; progress = 0f; status = "Working…"
-            scope.launch(Dispatchers.Default) {
-                status = try { generate(ctx, media!!, face, bg, if (recolor) hue.toInt() else null) { progress = it } }
-                         catch (e: Exception) { "Error: ${e.message}" }
-                busy = false
+        Step(2, "New face", if (face == null) "Optional · a clear, front-facing photo" else "Face set · tap to change",
+            face != null, face, onClear = { face = null }) { pickFace.launch(img) }
+        Step(3, "New background", if (bg == null) "Optional · replaces everything behind you" else "Background set · tap to change",
+            bg != null, bg, onClear = { bg = null }) { pickBg.launch(img) }
+
+        Panel {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Badge(4, recolor)
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text("Outfit color", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text(if (recolor) "Pick a color below" else "Optional · recolor your clothes", color = Muted, fontSize = 13.sp)
+                }
+                Switch(recolor, { recolor = it }, colors = SwitchDefaults.colors(
+                    checkedTrackColor = Color(0xFF7C3AED), checkedThumbColor = Color.White))
             }
-        }) { Text("Generate") }
-        if (busy) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-        Text(status)
+            if (recolor) {
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Presets.forEach { h ->
+                        val sel = abs(h - hue) < 3f
+                        Box(Modifier.size(32.dp).clip(CircleShape).background(Color.hsv(h * 2f, .8f, .9f))
+                            .border(if (sel) 3.dp else 0.dp, Color.White, CircleShape).clickable { hue = h })
+                    }
+                }
+                Slider(hue, { hue = it }, valueRange = 0f..179f, colors = SliderDefaults.colors(
+                    thumbColor = Color.hsv(hue * 2f, .8f, .9f), activeTrackColor = Color.hsv(hue * 2f, .8f, .9f)))
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+        val ready = media != null && !busy
+        Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
+            .background(if (ready) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
+            .clickable(enabled = ready) {
+                busy = true; progress = 0f; status = "Working…"
+                scope.launch(Dispatchers.Default) {
+                    status = try { generate(ctx, media!!, face, bg, if (recolor) hue.toInt() else null) { progress = it } }
+                             catch (e: Exception) { "Error: ${e.message}" }
+                    busy = false
+                }
+            }, contentAlignment = Alignment.Center) {
+            Text(if (busy) "Working… ${(progress * 100).toInt()}%" else "✨  Generate",
+                color = if (ready || busy) Color.White else Muted, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        }
+        if (busy) LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+            color = Color(0xFFEC4899), trackColor = CardBg)
+        status?.takeIf { !busy }?.let { s ->
+            val err = s.startsWith("Error") || s.startsWith("No face")
+            Text(s, color = if (err) Color(0xFFFF8A8A) else Color(0xFF7CE3A1), fontSize = 14.sp,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(if (err) Color(0x33FF5A5A) else Color(0x3328C76F)).padding(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun Panel(content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardBg).padding(16.dp), content = content)
+
+@Composable
+private fun Badge(n: Int, done: Boolean) =
+    Box(Modifier.size(34.dp).clip(CircleShape)
+        .background(if (done) Accent else Brush.linearGradient(listOf(Color(0xFF2A2438), Color(0xFF2A2438)))),
+        contentAlignment = Alignment.Center) {
+        Text(if (done) "✓" else "$n", color = Color.White, fontWeight = FontWeight.Bold)
+    }
+
+@Composable
+private fun Step(n: Int, title: String, sub: String, done: Boolean, thumb: Bitmap?, required: Boolean = false,
+                 onClear: (() -> Unit)? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardBg)
+        .then(if (done) Modifier.border(1.5.dp, Accent, RoundedCornerShape(20.dp)) else Modifier)
+        .clickable(onClick = onClick).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Badge(n, done)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(title + if (required) "" else "", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text(sub, color = Muted, fontSize = 13.sp)
+        }
+        if (thumb != null) {
+            Box {
+                Image(thumb.asImageBitmap(), null, Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop)
+                onClear?.let {
+                    Box(Modifier.align(Alignment.TopEnd).offset(6.dp, (-6).dp).size(22.dp).clip(CircleShape)
+                        .background(Color(0xFF2A2438)).clickable(onClick = it), contentAlignment = Alignment.Center) {
+                        Text("×", color = Color.White, fontSize = 14.sp)
+                    }
+                }
+            }
+        } else Text("+", color = Muted, fontSize = 26.sp)
     }
 }
 
@@ -90,13 +193,13 @@ fun generate(ctx: Context, media: Uri, face: Bitmap?, bg: Bitmap?, hue: Int?, on
         val isVideo = ctx.contentResolver.getType(media)?.startsWith("video") == true
         return if (isVideo) {
             save(ctx, eng.processVideo(ctx, media, bgMat, hue, onProgress), true)
-            "Done! Saved to Movies/FaceStudio"
+            "Done! Saved to Movies/FaceStudio 🎉"
         } else {
             val out = eng.process(eng.shrink(loadBitmap(ctx, media), 1600), bgMat, hue)
             val f = File(ctx.cacheDir, "faceStudio_${System.currentTimeMillis()}.png")
             f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
             save(ctx, f, false)
-            "Done! Saved to Pictures/FaceStudio"
+            "Done! Saved to Pictures/FaceStudio 🎉"
         }
     }
 }
