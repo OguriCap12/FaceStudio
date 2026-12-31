@@ -106,7 +106,7 @@ fun Studio() {
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Face Studio", fontSize = 34.sp, fontWeight = FontWeight.Black,
             style = TextStyle(brush = Accent))
-        Text("Swap faces, backgrounds and outfit colors. Everything runs on your phone.",
+        Text("Swap heads, backgrounds and outfit colors. Everything runs on your phone.",
             color = Muted, fontSize = 14.sp)
         Spacer(Modifier.height(4.dp))
 
@@ -118,12 +118,12 @@ fun Studio() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Badge(2, faces.isNotEmpty())
                 Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                    Text("New faces", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("New heads", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     Text(when {
                         media == null -> "Optional · pick a video or photo first"
                         scanning -> "Finding people…"
                         people.isEmpty() -> "No faces found"
-                        else -> "${people.size} ${if (people.size == 1) "person" else "people"} found · tap one to give them a new face"
+                        else -> "${people.size} ${if (people.size == 1) "person" else "people"} found · tap one to give them a new head (use a photo that shows the whole head)"
                     }, color = Muted, fontSize = 13.sp)
                 }
                 if (scanning) CircularProgressIndicator(Modifier.size(22.dp), color = Color(0xFFEC4899), strokeWidth = 2.5.dp)

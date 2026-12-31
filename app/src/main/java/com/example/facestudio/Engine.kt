@@ -158,22 +158,8 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         // Drawn far parts first, nose last: on a turned head the far cheek must not paint over the nose.
         val nose = pts[NOSE_TIP]
         tris.sortByDescending { t -> t.sumOf { hypot(pts[it].x - nose.x, pts[it].y - nose.y) } }
-        val img = toRgb(bmp)
-        val seg = segment(bmp, img.size())
-        val keep = Mat(); Core.inRange(seg, Scalar(2.0), Scalar(5.0), keep) // not hair (1) or background (0)
-        val hull = Mat.zeros(img.size(), CvType.CV_8UC1); val hi = MatOfInt(); val mp = MatOfPoint(*pts.toTypedArray())
-        Imgproc.convexHull(mp, hi); Imgproc.fillConvexPoly(hull, MatOfPoint(*hi.toArray().map { pts[it] }.toTypedArray()), Scalar(255.0))
-        val both = Mat(); Core.bitwise_and(hull, keep, both)
-        if (Core.countNonZero(both) < .6 * Core.countNonZero(hull)) keep.setTo(Scalar(255.0)) // segmenter unsure: use the whole face
-        else { // pull in from the hairline: stray curls at the edge streak a turned head
-            val r = max(2, ((pts.maxOf { it.y } - pts.minOf { it.y }) * .03).toInt())
-            val e = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(2.0 * r + 1, 2.0 * r + 1)); Imgproc.erode(keep, keep, e); e.release()
-        }
-        val ch = ArrayList<Mat>(); Core.split(img, ch); ch += keep
-        val rgba = Mat(); Core.merge(ch, rgba)
-        val hair = hairColor(img, seg)
-        (ch + listOf(img, hull, hi, mp, both)).forEach { it.release() }
-        return SourceFace(rgba, pts, tris, hair)
+        val img = toRgb(bmp); val seg = segment(bmp, img.size())
+        return headSource(img, seg, pts, tris).also { img.release(); seg.release() }
     }
 
     private fun nearest(p: List<Point>, x: Double, y: Double): Int {
@@ -243,9 +229,9 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     // ---------- one frame ----------
 
     /** fixed: face positions per person worked out beforehand (video), else found in this picture.
-     *  motion and fade (video): per person, how far the face moves per frame and how strongly it is shown. */
+     *  pose and fade (video): per person, the smoothed head pose and how strongly the new head is shown. */
     fun process(input: Bitmap, bg: Mat?, hue: Int?, fixed: List<List<Point>?>? = null,
-                motion: List<Point?>? = null, fade: List<Double>? = null): Bitmap {
+                pose: List<DoubleArray?>? = null, fade: List<Double>? = null): Bitmap {
         val bmp = argb(input)
         val frame = toRgb(bmp)
         val needSeg = bg != null || hue != null || tracks.any { it.source != null }
@@ -256,9 +242,8 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
             val p = if (fixed != null) fixed[k] else t.pts?.takeIf { t.missed == 0 }
             if (p != null) {
                 val f = fade?.get(k) ?: 1.0
-                swapFace(frame, s, p, segMask, t.look, motion?.get(k), f)
-                if (s.hair != null && segMask != null) recolorHair(frame, segMask, p, s.hair, t.look, f)
-            } else { t.look.color = null; t.look.hair = null } // after a cut or gap, start from the new picture's colour
+                swapHead(frame, s, p, pose?.get(k) ?: headPose(s.pts, p), segMask, t.look, f)
+            } else t.look.color = null // after a cut or gap, start from the new picture's colour
         }
         if (hue != null && segMask != null) recolor(frame, segMask, hue)
         if (bg != null && segMask != null) {
@@ -289,17 +274,6 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         val rec = Mat(); Imgproc.cvtColor(hsv, rec, Imgproc.COLOR_HSV2RGB)
         rec.copyTo(frame, mask)
         listOf(mask, hsv, rec).plus(ch).forEach { it.release() }
-    }
-
-    /** Mean Lab colour of the hair in a picture (segmenter class 1), or null if there is little hair. */
-    private fun hairColor(img: Mat, segMask: Mat): DoubleArray? {
-        val m = Mat(); Core.compare(segMask, Scalar(1.0), m, Core.CMP_EQ)
-        try {
-            if (Core.countNonZero(m) < 400) return null
-            val lab = Mat(); Imgproc.cvtColor(img, lab, Imgproc.COLOR_RGB2Lab)
-            val mean = Core.mean(lab, m); lab.release()
-            return doubleArrayOf(mean.`val`[0], mean.`val`[1], mean.`val`[2])
-        } finally { m.release(); segMask.release() }
     }
 
     // ---------- video ----------
@@ -352,11 +326,15 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
                 onProgress(.4f * (i + 1) / n)
             }
             val smooth = path.map { clean(it, max(5, fps / 4)).also { _ -> it.fill(null) } } // bridge up to a quarter second
+            // head pose per person, from the smoothed points (photo -> tracking size), smoothed harder so the hair never wobbles
+            val poses = tracks.mapIndexed { k, t -> val src = t.source
+                smoothPoses(Array(n) { i -> if (src == null) null else smooth[k][i]?.let { headPose(src.pts, unflat(it, 1.0, 1.0)) } }) }
             val p0 = if (swapping) .4f else 0f
             frames(mmr, n, hd = true) { i, f ->
                 val sx = f.width.toDouble() / tw; val sy = f.height.toDouble() / th
                 val res = process(f, bg, hue, smooth.map { a -> a[i]?.let { unflat(it, sx, sy) } },
-                    smooth.map { a -> motionAt(a, i, sx, sy) }, smooth.map { a -> fadeAt(a, i) })
+                    poses.map { a -> a[i]?.let { q -> doubleArrayOf(q[0] * sx, q[1] * sx, q[2] * sx, q[3] * sy, q[4] * sy, q[5] * sy) } },
+                    smooth.map { a -> fadeAt(a, i) })
                 val w = writer ?: Mp4Writer(out, res.width, res.height, fps, ctx, uri).also { writer = it }
                 w.write(res); res.recycle()
                 onProgress(p0 + (1 - p0) * (i + 1) / n)
