@@ -8,8 +8,17 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.example.facestudio"
-        minSdk = 29; targetSdk = 35; versionCode = 2; versionName = "1.1"
+        minSdk = 29; targetSdk = 35; versionCode = 3; versionName = "1.2"
+        ndk { abiFilters += "arm64-v8a" } // phones only: drops x86/32-bit copies of OpenCV and MediaPipe
     }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    packaging { jniLibs.useLegacyPackaging = true } // compressed native libs: smaller download, same speed
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
