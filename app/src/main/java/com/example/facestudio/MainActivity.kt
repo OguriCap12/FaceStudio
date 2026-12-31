@@ -6,6 +6,9 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.Manifest
+import androidx.activity.result.contract.ActivityResultContracts
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -44,6 +47,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent { MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Bg)) { Studio() } }
     }
+    override fun onResume() { super.onResume(); Job.visible = true }
+    override fun onPause() { Job.visible = false; super.onPause() }
 }
 
 private val Bg = Color(0xFF0E0B16)
@@ -66,13 +71,14 @@ fun Studio() {
     var bg by remember { mutableStateOf<Bitmap?>(null) }
     var recolor by remember { mutableStateOf(false) }
     var hue by remember { mutableFloatStateOf(120f) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
+    val progress = Job.progress
+    val busy = Job.busy
+    val status = Job.status
+    val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     val pickMedia = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
         if (u != null) {
-            media = u; status = null
+            media = u; Job.status = null
             isVideo = ctx.contentResolver.getType(u)?.startsWith("video") == true
             mediaThumb = runCatching {
                 if (isVideo) ctx.contentResolver.loadThumbnail(u, android.util.Size(256, 256), null) else loadBitmap(ctx, u)
@@ -82,7 +88,7 @@ fun Studio() {
             scope.launch(Dispatchers.Default) {
                 val found = runCatching {
                     Engine(ctx).use { e -> if (video) e.scanVideo(ctx, u) else e.scan(e.shrink(loadBitmap(ctx, u), 1600)) }
-                }.onFailure { status = "Error while finding faces: ${it.message ?: it.javaClass.simpleName}" }
+                }.onFailure { Job.status = "Error while finding faces: ${it.message ?: it.javaClass.simpleName}" }
                     .getOrDefault(emptyList())
                 people = found.take(MAX_FACES); scanning = false
             }
@@ -173,16 +179,17 @@ fun Studio() {
         Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
             .background(if (ready) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
             .clickable(enabled = ready) {
-                busy = true; progress = 0f; status = "Working…"
-                scope.launch(Dispatchers.Default) {
-                    status = try { generate(ctx, media!!, people, faces.toMap(), bg, if (recolor) hue.toInt() else null) { progress = it } }
-                             catch (e: Exception) { "Error: ${e.message}" }
-                    busy = false
-                }
+                if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                Job.media = media; Job.people = people; Job.faces = faces.toMap(); Job.bg = bg
+                Job.hue = if (recolor) hue.toInt() else null
+                Job.busy = true; Job.progress = 0f; Job.status = null
+                RenderService.start(ctx)
             }, contentAlignment = Alignment.Center) {
             Text(if (busy) "Working… ${(progress * 100).toInt()}%" else "✨  Generate",
                 color = if (ready || busy) Color.White else Muted, fontWeight = FontWeight.Bold, fontSize = 17.sp)
         }
+        if (busy) Text("You can leave the app — it keeps rendering. Progress is in your notifications.",
+            color = Muted, fontSize = 13.sp)
         if (busy) LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
             color = Color(0xFFEC4899), trackColor = CardBg)
         status?.takeIf { !busy && !scanning }?.let { s ->
@@ -232,23 +239,23 @@ private fun Step(n: Int, title: String, sub: String, done: Boolean, thumb: Bitma
     }
 }
 
+class Result(val message: String, val uri: Uri?, val video: Boolean)
+
 fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bitmap>, bg: Bitmap?, hue: Int?,
-             onProgress: (Float) -> Unit): String {
+             onProgress: (Float) -> Unit): Result {
     val isVideo = ctx.contentResolver.getType(media)?.startsWith("video") == true
     Engine(ctx, video = isVideo).use { eng ->
-        val sources = faces.mapValues { (k, b) -> eng.makeSource(b) ?: return "No face found in the photo for Person ${k + 1}" }
+        val sources = faces.mapValues { (k, b) -> eng.makeSource(b) ?: return Result("No face found in the photo for Person ${k + 1}", null, false) }
         try {
             eng.startTracks(people, sources)
             val bgMat = bg?.let { eng.toRgb(it) }
             return if (isVideo) {
-                openInGallery(ctx, save(ctx, eng.processVideo(ctx, media, bgMat, hue, onProgress), true), true)
-                "Done! Saved to Movies/FaceStudio 🎉"
+                Result("Done! Saved to Movies/FaceStudio 🎉", save(ctx, eng.processVideo(ctx, media, bgMat, hue, onProgress), true), true)
             } else {
                 val out = eng.process(eng.shrink(loadBitmap(ctx, media), 1600), bgMat, hue)
                 val f = File(ctx.cacheDir, "faceStudio_${System.currentTimeMillis()}.png")
                 f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                openInGallery(ctx, save(ctx, f, false), false)
-                "Done! Saved to Pictures/FaceStudio 🎉"
+                Result("Done! Saved to Pictures/FaceStudio 🎉", save(ctx, f, false), false)
             }
         } finally { sources.values.forEach { it.img.release() } }
     }
