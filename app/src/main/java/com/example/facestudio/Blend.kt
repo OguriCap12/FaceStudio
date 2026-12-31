@@ -11,6 +11,8 @@ import kotlin.math.*
 internal val MOUTH = intArrayOf(78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191)
 private val MOUTH_SET = MOUTH.toSet()
 private val LIPS = (MOUTH + intArrayOf(61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185)).toSet()
+// Brows, eyes, nose and lips: always the new face here (glasses and dark eyes must not punch holes in it).
+private val CORE = intArrayOf(70, 63, 105, 66, 107, 336, 296, 334, 293, 300, 61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 205, 425, 4)
 private val SKIN = intArrayOf(50, 280, 151) // cheeks and forehead: skin colour is read here, not from eyes, brows or beard
 internal const val NOSE_TIP = 1
 
@@ -74,6 +76,9 @@ internal fun swapFace(frame: Mat, s: SourceFace, dst: List<Point>, seg: Mat?, lo
     var keep: Mat? = null; var trust = 0.0; var own = mask
     if (seg != null) {
         val sr = seg.submat(r); val k8 = Mat(); Core.inRange(sr, Scalar(2.0), Scalar(3.0), k8)
+        val core = MatOfInt(); val cp = MatOfPoint(*CORE.map { d[it] }.toTypedArray()); Imgproc.convexHull(cp, core)
+        val hull = MatOfPoint(*core.toArray().map { d[CORE[it]] }.toTypedArray())
+        Imgproc.fillConvexPoly(k8, hull, Scalar(255.0)); listOf(core, cp, hull).forEach { it.release() }
         val both = Mat(); Core.bitwise_and(mask, k8, both)
         trust = ((Core.countNonZero(both).toDouble() / Core.countNonZero(mask) - 0.4) / 0.3).coerceIn(0.0, 1.0)
         if (trust > 0) { // soft edge: the segmenter works at 256 px, its hard steps crawl on a moving face
@@ -153,7 +158,7 @@ private fun matchColor(src: Mat, dst: Mat, spots: Mat, look: Look) {
         Core.meanStdDev(a, ma, sa, spots); Core.meanStdDev(b, mb, sb, spots)
         val m1 = ma.toArray(); val s1 = sa.toArray(); val m2 = mb.toArray(); val s2 = sb.toArray()
         val now = DoubleArray(6) { i -> val c = i % 3
-            val g = (s2[c] / max(s1[c], 1.0)).coerceIn(if (c == 0) 0.7 else 0.85, if (c == 0) 1.4 else 1.2)
+            val g = (s2[c] / max(s1[c], 1.0)).coerceIn(0.9, 1.1)
             if (i < 3) g else m2[c] - g * m1[c] }
         look.color = look.color?.let { o -> DoubleArray(6) { o[it] + 0.2 * (now[it] - o[it]) } } ?: now
         listOf(b, ma, sa, mb, sb).forEach { it.release() }
@@ -190,7 +195,7 @@ internal fun recolorHair(frame: Mat, segMask: Mat, face: List<Point>, target: Do
     val roi = frame.submat(r)
     val lab = Mat(); Imgproc.cvtColor(roi, lab, Imgproc.COLOR_RGB2Lab)
     val mean = Core.mean(lab, m)
-    val now = DoubleArray(3) { c -> (target[c] - mean.`val`[c]) * if (c == 0) .8 else 1.0 }
+    val now = DoubleArray(3) { c -> ((target[c] - mean.`val`[c]) * if (c == 0) .8 else .6).coerceIn(-25.0, 25.0) }
     val shift = look.hair?.let { o -> DoubleArray(3) { o[it] + 0.2 * (now[it] - o[it]) } } ?: now // eased: no colour pumping
     look.hair = shift
     val ch = ArrayList<Mat>(); Core.split(lab, ch)
