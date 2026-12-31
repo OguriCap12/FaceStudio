@@ -8,7 +8,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.example.facestudio"
-        minSdk = 29; targetSdk = 35; versionCode = 9; versionName = "2.4"
+        minSdk = 29; targetSdk = 35; versionCode = 10; versionName = "2.5"
         ndk { abiFilters += "arm64-v8a" } // phones only: drops x86/32-bit copies of OpenCV and MediaPipe
     }
     buildTypes {
@@ -35,4 +35,5 @@ dependencies {
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     implementation("org.opencv:opencv:4.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    testImplementation("junit:junit:4.13.2")
 }

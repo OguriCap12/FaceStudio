@@ -257,7 +257,7 @@ fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bit
                 f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 Result("Done! Saved to Pictures/FaceStudio 🎉", save(ctx, f, false), false)
             }
-        } finally { sources.values.forEach { it.img.release() } }
+        } finally { sources.values.forEach { it.release() } }
     }
 }
 
