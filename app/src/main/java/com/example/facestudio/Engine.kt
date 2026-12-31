@@ -20,6 +20,8 @@ import org.opencv.photo.Photo
 import java.io.File
 import kotlin.math.*
 
+const val MAX_SECONDS = 120
+
 class Engine(ctx: Context) : AutoCloseable {
     private val faces = FaceLandmarker.createFromOptions(ctx,
         FaceLandmarker.FaceLandmarkerOptions.builder()
@@ -144,13 +146,15 @@ class Engine(ctx: Context) : AutoCloseable {
         val count = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)!!.toInt()
         val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong()
         val fps = (count * 1000f / durMs).roundToInt().coerceIn(1, 60)
-        val n = min(count, fps * 120)
+        val n = min(count, fps * MAX_SECONDS)
         val out = File(ctx.cacheDir, "faceStudio_${System.currentTimeMillis()}.mp4")
         val enc = AndroidSequenceEncoder.createSequenceEncoder(out, fps)
         for (i in 0 until n) {
             val f = mmr.getFrameAtIndex(i) ?: continue
             enc.encodeImage(process(shrink(f), bg, hue))
+            f.recycle()
             onProgress((i + 1f) / n)
+        }
         enc.finish(); mmr.release()
         return out
     }
@@ -160,12 +164,4 @@ class Engine(ctx: Context) : AutoCloseable {
         return Bitmap.createScaledBitmap(b, (b.width * s).toInt() / 2 * 2, (b.height * s).toInt() / 2 * 2, true)
     }
 
-    private fun argb(b: Bitmap) = if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false)
-    fun toRgb(b: Bitmap): Mat { val m = Mat(); Utils.bitmapToMat(argb(b), m); Imgproc.cvtColor(m, m, Imgproc.COLOR_RGBA2RGB); return m }
-    private fun toBitmap(m: Mat): Bitmap {
-        val rgba = Mat(); Imgproc.cvtColor(m, rgba, Imgproc.COLOR_RGB2RGBA)
-        return Bitmap.createBitmap(m.cols(), m.rows(), Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(rgba, it); rgba.release() }
-    }
-
-    override fun close() { faces.close(); segmenter.close() }
-}
+    private fun a
