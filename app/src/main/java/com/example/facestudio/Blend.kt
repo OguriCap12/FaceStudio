@@ -28,7 +28,7 @@ internal fun clip(r: Rect, m: Mat): Rect? {
 }
 
 /** A replacement face: its picture, landmarks and mesh (triangles ordered far parts first, nose last). */
-class SourceFace(val img: Mat, val pts: List<Point>, val tris: List<IntArray>, val hair: DoubleArray?) {
+class SourceFace(val img: Mat, /* RGB, or RGBA with alpha = real face skin */ val pts: List<Point>, val tris: List<IntArray>, val hair: DoubleArray?) {
     private val h = pts.maxOf { it.y } - pts.minOf { it.y }
     private val pyr = mutableListOf(img to pts)
 
@@ -59,16 +59,22 @@ internal fun swapFace(frame: Mat, s: SourceFace, dst: List<Point>, seg: Mat?, lo
     val r = clip(Rect(box.x - pad, box.y - pad, box.width + 2 * pad, box.height + 2 * pad), frame) ?: return
     if (r.width < 8 || r.height < 8) return
     val d = dst.map { Point(it.x - r.x, it.y - r.y) }
-    val warped = Mat.zeros(r.height, r.width, frame.type())
-    val mask = Mat.zeros(r.height, r.width, CvType.CV_8UC1)
     val (simg, spts) = s.near(box.height.toDouble())
+    val w4 = Mat.zeros(r.height, r.width, CvType.CV_8UC(simg.channels()))
+    val mask = Mat.zeros(r.height, r.width, CvType.CV_8UC1)
     for (t in s.tris) {
         if (t.all { it in MOUTH_SET }) continue
         val sp = t.map { spts[it] }; val dp = t.map { d[it] }
         val a = area(dp[0], dp[1], dp[2])
         if (abs(a) < 0.5 || a * area(sp[0], sp[1], sp[2]) < 0) continue // folded on a turned head
-        warpTri(simg, warped, mask, sp, dp)
+        warpTri(simg, w4, mask, sp, dp)
     }
+    val warped: Mat
+    if (simg.channels() == 4) { // drop the new photo's own hair and background, or its fringe is pasted on the forehead
+        val ch = ArrayList<Mat>(); Core.split(w4, ch); warped = Mat(); Core.merge(ch.subList(0, 3), warped)
+        Imgproc.threshold(ch[3], ch[3], 127.0, 255.0, Imgproc.THRESH_BINARY); Core.bitwise_and(mask, ch[3], mask)
+        ch.forEach { it.release() }; w4.release()
+    } else warped = w4
     if (Core.countNonZero(mask) < 50) { warped.release(); mask.release(); return }
     val roi = frame.submat(r)
     // Only face and body skin is replaced (own hair, hands, background stay in front). How much the segmenter is
@@ -128,24 +134,23 @@ private fun motionKernel(v: Point): Mat? {
     return k
 }
 
-/** Moves the person's broad shading (light direction, shadows) onto the new face: ratio of heavily blurred grey images.
+/** Moves the person's broad light (direction, shadows, coloured side light) onto the new face: ratio of heavily blurred images.
  *  The blur is wide so the real eyes, brows and beard are not printed onto the new face when the two do not line up. */
 private fun relight(src: Mat, dst: Mat, mask: Mat, fw: Int) {
     val small = Size(max(1, src.cols() / 4).toDouble(), max(1, src.rows() / 4).toDouble()) // shading is smooth: work at 1/4 size
     val m = Mat(); mask.convertTo(m, CvType.CV_32F, 1 / 255.0)
+    val m3 = Mat(); Core.merge(listOf(m, m, m), m3)
     fun low(x: Mat): Mat {
-        val g = Mat(); Imgproc.cvtColor(x, g, Imgproc.COLOR_RGB2GRAY)
-        val f = Mat(); g.convertTo(f, CvType.CV_32F); Core.multiply(f, m, f)
+        val f = Mat(); x.convertTo(f, CvType.CV_32FC3); Core.multiply(f, m3, f)
         val q = Mat(); Imgproc.resize(f, q, small, 0.0, 0.0, Imgproc.INTER_AREA)
         Imgproc.GaussianBlur(q, q, Size(0.0, 0.0), max(1.0, fw / 40.0)) // fw/10 at full size
-        Core.add(q, Scalar.all(1.0), q); g.release(); f.release(); return q
+        Core.add(q, Scalar.all(1.0), q); f.release(); return q
     }
     val ls = low(src); val ld = low(dst); val gain = Mat(); Core.divide(ld, ls, gain)
-    Core.min(gain, Scalar.all(1.25), gain); Core.max(gain, Scalar.all(0.8), gain)
-    val big = Mat(); Imgproc.resize(gain, big, src.size(), 0.0, 0.0, Imgproc.INTER_LINEAR)
-    val g3 = Mat(); Core.merge(listOf(big, big, big), g3)
+    Core.min(gain, Scalar.all(1.4), gain); Core.max(gain, Scalar.all(0.7), gain)
+    val g3 = Mat(); Imgproc.resize(gain, g3, src.size(), 0.0, 0.0, Imgproc.INTER_LINEAR)
     val sf = Mat(); src.convertTo(sf, CvType.CV_32FC3); Core.multiply(sf, g3, sf); sf.convertTo(src, src.type())
-    listOf(m, ls, ld, gain, big, g3, sf).forEach { it.release() }
+    listOf(m, m3, ls, ld, gain, g3, sf).forEach { it.release() }
 }
 
 /** Gives the new face the skin tone and contrast of the face it covers (Lab mean and spread on cheeks and forehead),

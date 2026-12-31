@@ -159,7 +159,21 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         val nose = pts[NOSE_TIP]
         tris.sortByDescending { t -> t.sumOf { hypot(pts[it].x - nose.x, pts[it].y - nose.y) } }
         val img = toRgb(bmp)
-        return SourceFace(img, pts, tris, hairColor(img, segment(bmp, img.size())))
+        val seg = segment(bmp, img.size())
+        val keep = Mat(); Core.inRange(seg, Scalar(2.0), Scalar(5.0), keep) // not hair (1) or background (0)
+        val hull = Mat.zeros(img.size(), CvType.CV_8UC1); val hi = MatOfInt(); val mp = MatOfPoint(*pts.toTypedArray())
+        Imgproc.convexHull(mp, hi); Imgproc.fillConvexPoly(hull, MatOfPoint(*hi.toArray().map { pts[it] }.toTypedArray()), Scalar(255.0))
+        val both = Mat(); Core.bitwise_and(hull, keep, both)
+        if (Core.countNonZero(both) < .6 * Core.countNonZero(hull)) keep.setTo(Scalar(255.0)) // segmenter unsure: use the whole face
+        else { // pull in from the hairline: stray curls at the edge streak a turned head
+            val r = max(2, ((pts.maxOf { it.y } - pts.minOf { it.y }) * .03).toInt())
+            val e = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(2.0 * r + 1, 2.0 * r + 1)); Imgproc.erode(keep, keep, e); e.release()
+        }
+        val ch = ArrayList<Mat>(); Core.split(img, ch); ch += keep
+        val rgba = Mat(); Core.merge(ch, rgba)
+        val hair = hairColor(img, seg)
+        (ch + listOf(img, hull, hi, mp, both)).forEach { it.release() }
+        return SourceFace(rgba, pts, tris, hair)
     }
 
     private fun nearest(p: List<Point>, x: Double, y: Double): Int {
