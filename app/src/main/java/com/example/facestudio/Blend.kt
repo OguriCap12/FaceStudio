@@ -10,11 +10,14 @@ import kotlin.math.*
 /** Inner lip line: the mouth opening, where the person's own teeth and tongue stay visible. */
 internal val MOUTH = intArrayOf(78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191)
 private val MOUTH_SET = MOUTH.toSet()
+private val LIPS = (MOUTH + intArrayOf(61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185)).toSet()
 private val SKIN = intArrayOf(50, 280, 151) // cheeks and forehead: skin colour is read here, not from eyes, brows or beard
 internal const val NOSE_TIP = 1
 
 internal fun area(a: Point, b: Point, c: Point) = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
 private fun ellipse(r: Int) = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(2.0 * r + 1, 2.0 * r + 1))
+
+private fun bounds(p: List<Point>) = MatOfPoint(*p.toTypedArray()).let { m -> Imgproc.boundingRect(m).also { m.release() } }
 
 internal fun clip(r: Rect, m: Mat): Rect? {
     val x1 = max(r.x, 0); val y1 = max(r.y, 0)
@@ -24,16 +27,16 @@ internal fun clip(r: Rect, m: Mat): Rect? {
 
 /** A replacement face: its picture, landmarks and mesh (triangles ordered far parts first, nose last). */
 class SourceFace(val img: Mat, val pts: List<Point>, val tris: List<IntArray>, val hair: DoubleArray?) {
-    private val w = pts.maxOf { it.x } - pts.minOf { it.x }
+    private val h = pts.maxOf { it.y } - pts.minOf { it.y }
     private val pyr = mutableListOf(img to pts)
 
-    /** The smallest half-size copy still as wide as the face it covers: shrinking a big photo 3-5x in one warp shimmers on a moving face. */
-    fun near(targetW: Double): Pair<Mat, List<Point>> {
-        while (w / (1 shl pyr.size) >= targetW && pyr.last().first.cols() > 64) {
+    /** The smallest half-size copy still as tall as the face it covers: shrinking a big photo 3-5x in one warp shimmers on a moving face. */
+    fun near(targetH: Double): Pair<Mat, List<Point>> {
+        while (h / (1 shl pyr.size) >= targetH && pyr.last().first.cols() > 64) {
             val (m, p) = pyr.last(); val d = Mat(); Imgproc.pyrDown(m, d)
             pyr += d to p.map { Point(it.x / 2, it.y / 2) }
         }
-        return pyr.lastOrNull { (_, p) -> p.maxOf { it.x } - p.minOf { it.x } >= targetW } ?: pyr[0]
+        return pyr.lastOrNull { (_, p) -> p.maxOf { it.y } - p.minOf { it.y } >= targetH } ?: pyr[0]
     }
 
     fun release() = pyr.forEach { it.first.release() }
@@ -48,7 +51,7 @@ class Look { var color: DoubleArray? = null; var hair: DoubleArray? = null }
  * motion: how far the face moves per frame, in pixels. fade: 0..1 while a face appears or is lost.
  */
 internal fun swapFace(frame: Mat, s: SourceFace, dst: List<Point>, seg: Mat?, look: Look, motion: Point? = null, fade: Double = 1.0) {
-    val box = Imgproc.boundingRect(MatOfPoint(*dst.toTypedArray()))
+    val box = bounds(dst)
     val fw = max(box.width, box.height)
     val pad = (fw * 0.15).toInt() + 2
     val r = clip(Rect(box.x - pad, box.y - pad, box.width + 2 * pad, box.height + 2 * pad), frame) ?: return
@@ -56,7 +59,7 @@ internal fun swapFace(frame: Mat, s: SourceFace, dst: List<Point>, seg: Mat?, lo
     val d = dst.map { Point(it.x - r.x, it.y - r.y) }
     val warped = Mat.zeros(r.height, r.width, frame.type())
     val mask = Mat.zeros(r.height, r.width, CvType.CV_8UC1)
-    val (simg, spts) = s.near(box.width.toDouble())
+    val (simg, spts) = s.near(box.height.toDouble())
     for (t in s.tris) {
         if (t.all { it in MOUTH_SET }) continue
         val sp = t.map { spts[it] }; val dp = t.map { d[it] }
@@ -91,7 +94,7 @@ internal fun swapFace(frame: Mat, s: SourceFace, dst: List<Point>, seg: Mat?, lo
         Imgproc.filter2D(warped, warped, -1, blur)
     }
     val k = (fw * 0.03).toInt().coerceAtLeast(2)
-    Imgproc.erode(mask, mask, ellipse(2 * k))
+    ellipse(2 * k).let { e -> Imgproc.erode(mask, mask, e); e.release() }
     val mouth = MatOfPoint(*MOUTH.map { d[it] }.toTypedArray())
     Imgproc.fillPoly(mask, listOf(mouth), Scalar(0.0)) // after the erode, or the hole grows and the real lips show twice
     val alpha = Mat(); mask.convertTo(alpha, CvType.CV_32F, fade / 255.0)
@@ -163,15 +166,15 @@ private fun matchColor(src: Mat, dst: Mat, spots: Mat, look: Look) {
 }
 
 private fun warpTri(src: Mat, dst: Mat, cover: Mat, s: List<Point>, d: List<Point>) {
-    val r1 = clip(Imgproc.boundingRect(MatOfPoint(*s.toTypedArray())), src) ?: return
-    val r2 = clip(Imgproc.boundingRect(MatOfPoint(*d.toTypedArray())), dst) ?: return
+    val r1 = clip(bounds(s), src) ?: return
+    val r2 = clip(bounds(d), dst) ?: return
     val s1 = MatOfPoint2f(*s.map { Point(it.x - r1.x, it.y - r1.y) }.toTypedArray())
     val dRel = d.map { Point(it.x - r2.x, it.y - r2.y) }
     val m = Imgproc.getAffineTransform(s1, MatOfPoint2f(*dRel.toTypedArray()))
     val sub = src.submat(r1); val patch = Mat()
     Imgproc.warpAffine(sub, patch, m, r2.size(), Imgproc.INTER_LINEAR, Core.BORDER_REFLECT_101)
     val mask = Mat.zeros(r2.height, r2.width, CvType.CV_8UC1)
-    Imgproc.fillConvexPoly(mask, MatOfPoint(*dRel.toTypedArray()), Scalar(255.0))
+    MatOfPoint(*dRel.toTypedArray()).let { p -> Imgproc.fillConvexPoly(mask, p, Scalar(255.0)); p.release() }
     val dr = dst.submat(r2); patch.copyTo(dr, mask)
     val cr = cover.submat(r2); Core.bitwise_or(cr, mask, cr)
     listOf(sub, patch, mask, m, s1, dr, cr).forEach { it.release() }
@@ -179,7 +182,7 @@ private fun warpTri(src: Mat, dst: Mat, cover: Mat, s: List<Point>, d: List<Poin
 
 /** Shifts the colour of the hair around this face towards the new face's hair; keeps its strands and shading. */
 internal fun recolorHair(frame: Mat, segMask: Mat, face: List<Point>, target: DoubleArray, look: Look, fade: Double = 1.0) {
-    val b = Imgproc.boundingRect(MatOfPoint(*face.toTypedArray()))
+    val b = bounds(face)
     val r = clip(Rect(b.x - (b.width * .6).toInt(), b.y - (b.height * .9).toInt(),
         (b.width * 2.2).toInt(), (b.height * 2.0).toInt()), frame) ?: return
     val sr = segMask.submat(r); val m = Mat(); Core.compare(sr, Scalar(1.0), m, Core.CMP_EQ); sr.release()
@@ -227,14 +230,19 @@ internal fun clean(src: Array<FloatArray?>, gap: Int): Array<FloatArray?> {
         i = j
     }
     // Savitzky-Golay: removes jitter but keeps speeding up, stopping and lip movement (a plain average slid and overshot).
-    val wt = floatArrayOf(-3f, 12f, 17f, 12f, -3f)
-    return Array(n) { x ->
-        val c = a[x] ?: return@Array null
-        val acc = FloatArray(c.size); var ws = 0f
-        for (d in -2..2) { val q = a.getOrNull(x + d) ?: continue; val w = wt[d + 2]; for (t in acc.indices) acc[t] += q[t] * w; ws += w }
-        for (t in acc.indices) acc[t] /= ws
-        acc
-    }
+    val sg = smooth(a, floatArrayOf(-3f, 12f, 17f, 12f, -3f))
+    // Then a light [1,2,1] everywhere but the lips: SG alone lets frame-to-frame flicker through on still faces.
+    val soft = smooth(sg, floatArrayOf(0f, 1f, 2f, 1f, 0f))
+    for (x in 0 until n) { val o = soft[x] ?: continue; val s = sg[x]!!; for (t in o.indices) if (t / 2 in LIPS) o[t] = s[t] }
+    return soft
+}
+
+private fun smooth(a: Array<FloatArray?>, wt: FloatArray) = Array(a.size) { x ->
+    val c = a[x] ?: return@Array null
+    val acc = FloatArray(c.size); var ws = 0f
+    for (d in -2..2) { if (wt[d + 2] == 0f) continue; val q = a.getOrNull(x + d) ?: continue; val w = wt[d + 2]; for (t in acc.indices) acc[t] += q[t] * w; ws += w }
+    for (t in acc.indices) acc[t] /= ws
+    acc
 }
 
 /** 0..1: eases a face in and out over 5 frames where it appears or is lost (not at the clip's ends), instead of a hard cut. */

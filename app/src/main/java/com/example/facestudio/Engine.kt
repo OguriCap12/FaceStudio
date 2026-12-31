@@ -92,6 +92,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         val real = if (!check) all else all.filter { p -> width(p) < .05 * b.width ||
             isFace(p, seg ?: segment(b, Size(b.width.toDouble(), b.height.toDouble())).also { seg = it }) }
         seg?.release()
+        if (!check) return real // assign drops duplicates after it picks: a wider false mesh must not hide the real face
         // The same face can come back twice: keep one, or it gets pasted twice and looks ghosted.
         val kept = mutableListOf<List<Point>>()
         for (p in real) if (kept.none { k -> hypot(mean(k).x - mean(p).x, mean(k).y - mean(p).y) < .4 * width(k) }) kept += p
@@ -174,7 +175,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     }
 
     /** Matches faces in this frame to the people, nearest first. Returns the people not found. */
-    private fun assign(ts: List<Track>, dets: List<List<Point>>, w: Int, h: Int, skin: (List<Point>) -> Boolean): List<Track> {
+    private fun assign(ts: List<Track>, dets: List<List<Point>>, w: Int, h: Int, wide: Boolean, skin: (List<Point>) -> Boolean): List<Track> {
         val cs = dets.map { center(it, w, h) }
         val ws = dets.map { width(it) / w }
         val pairs = ts.indices.flatMap { i -> cs.indices.map { j ->
@@ -184,11 +185,12 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
             if (usedT[i] || usedD[j]) continue
             val t = ts[i]
             // Only a face near where this person was (searching wider the longer they are lost), and about the same size.
-            val near = d < max(.06, 1.5 * t.w) * (1 + .1 * min(t.missed, 20)); val size = ws[j] / max(t.w, 1e-3)
+            val near = d < max(.06, 1.5 * t.w) * (if (wide) 1 + .1 * min(t.missed, 20) else 1.0); val size = ws[j] / max(t.w, 1e-3)
             // A face right where a person just was keeps following them unchecked (blur fails the skin test);
             // one that picks a person up again, or jumps, must be on face skin (a chest or a hand is not).
             if (near && size in .55..1.8 && ((t.missed <= 2 && d < .5 * t.w) || skin(dets[j]))) {
                 usedT[i] = true; usedD[j] = true; t.update(dets[j], cs[j], ws[j])
+                for (o in dets.indices) if (hypot(cs[o].x - cs[j].x, cs[o].y - cs[j].y) < .4 * ws[j]) usedD[o] = true // same face twice
             }
         }
         return ts.filterIndexed { i, _ -> !usedT[i] }
@@ -214,12 +216,12 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         var seg: Mat? = null // the skin test segments the frame at most once, and only when it is needed
         val skin = { p: List<Point> -> width(p) < .05 * b.width ||
             isFace(p, seg ?: segment(b, Size(b.width.toDouble(), b.height.toDouble())).also { seg = it }) }
-        val lost = assign(tracks, detect(b, ts, check = false), b.width, b.height, skin)
+        val lost = assign(tracks, detect(b, ts, check = false), b.width, b.height, ts != null, skin)
         for (t in lost.filter { it.source != null && (it.missed < 2 * fps || ts == null) }) { // keep looking for 2 s
             val taken = tracks.filter { it.missed == 0 }
             val fresh = detectAround(b, t).filter { p -> val c = center(p, b.width, b.height)
                 taken.none { hypot(it.center.x - c.x, it.center.y - c.y) < .5 * it.w } }
-            assign(listOf(t), fresh, b.width, b.height, skin)
+            assign(listOf(t), fresh, b.width, b.height, ts != null, skin)
         }
         seg?.release()
     }
@@ -242,7 +244,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
                 val f = fade?.get(k) ?: 1.0
                 swapFace(frame, s, p, segMask, t.look, motion?.get(k), f)
                 if (s.hair != null && segMask != null) recolorHair(frame, segMask, p, s.hair, t.look, f)
-            }
+            } else { t.look.color = null; t.look.hair = null } // after a cut or gap, start from the new picture's colour
         }
         if (hue != null && segMask != null) recolor(frame, segMask, hue)
         if (bg != null && segMask != null) {
@@ -297,12 +299,15 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     /** hd: frames at the clip's own size, up to 1080p (for drawing); else small enough to find faces quickly. */
     private fun frames(mmr: MediaMetadataRetriever, n: Int, hd: Boolean, each: (Int, Bitmap) -> Unit) {
         val params = MediaMetadataRetriever.BitmapParams().apply { preferredConfig = Bitmap.Config.ARGB_8888 }
+        val px = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toLongOrNull() ?: 0L) *
+            (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toLongOrNull() ?: 0L)
+        val per = if (px > 2_100_000) 1 else BATCH // 4K frames are 33 MB each
         var i = 0
         while (i < n) {
-            val batch = mmr.getFramesAtIndex(i, min(BATCH, n - i), params)
+            val batch = mmr.getFramesAtIndex(i, min(per, n - i), params)
             if (batch.isEmpty()) break
             for (f in batch) {
-                val side = if (hd) HD * max(f.width, f.height) / max(1, min(f.width, f.height)) else VIDEO_SIDE
+                val side = if (hd) min(1920, HD * max(f.width, f.height) / max(1, min(f.width, f.height))) else VIDEO_SIDE // encoders refuse wider
                 val small = shrink(f, side, 16)
                 if (small !== f) f.recycle()
                 each(i, small); small.recycle(); i++
@@ -332,7 +337,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
                 tracks.forEachIndexed { k, t -> if (t.missed == 0) t.raw?.let { path[k][i] = flat(it) } }
                 onProgress(.4f * (i + 1) / n)
             }
-            val smooth = path.map { clean(it, max(5, fps / 4)) } // bridge up to a quarter second
+            val smooth = path.map { clean(it, max(5, fps / 4)).also { _ -> it.fill(null) } } // bridge up to a quarter second
             val p0 = if (swapping) .4f else 0f
             frames(mmr, n, hd = true) { i, f ->
                 val sx = f.width.toDouble() / tw; val sy = f.height.toDouble() / th
