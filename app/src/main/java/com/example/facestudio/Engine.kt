@@ -15,7 +15,6 @@ import org.opencv.android.Utils
 import org.opencv.core.*
 import org.opencv.imgproc.Imgproc
 import org.opencv.imgproc.Subdiv2D
-import org.opencv.photo.Photo
 import java.io.File
 import kotlin.math.*
 
@@ -25,6 +24,11 @@ private const val BATCH = 4 // frames decoded per call
 private const val VIDEO_SIDE = 1080 // quality over speed
 
 /** A replacement face: its picture, landmarks and mesh. */
+private val MOUTH = intArrayOf(78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191)
+private val MOUTH_SET = MOUTH.toSet()
+private fun area(a: Point, b: Point, c: Point) = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+private fun ellipse(r: Int) = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(2.0 * r + 1, 2.0 * r + 1))
+
 class SourceFace(val img: Mat, val pts: List<Point>, val tris: List<IntArray>, val hair: DoubleArray?)
 
 /** A person found in the user's video or photo. center is 0..1 of the frame. */
@@ -33,6 +37,8 @@ class Person(val thumb: Bitmap, val center: Point, val width: Double)
 private class Track(var center: Point, var w: Double, val source: SourceFace?) {
     var pts: List<Point>? = null
     var raw: List<Point>? = null
+    var vx = 0.0; var vy = 0.0
+    fun predicted() = Point(center.x + vx * missed, center.y + vy * missed)
     var missed = 99
 
     /** Smooths jitter when the face is still, follows instantly when it moves fast. */
@@ -46,6 +52,8 @@ private class Track(var center: Point, var w: Double, val source: SourceFace?) {
             val a = (0.35 + move / (0.04 * size)).coerceAtMost(1.0)
             p.mapIndexed { k, q -> Point(old[k].x + a * (q.x - old[k].x), old[k].y + a * (q.y - old[k].y)) }
         }
+        if (missed in 1..5) { vx = .5 * vx + .5 * (c.x - center.x) / missed; vy = .5 * vy + .5 * (c.y - center.y) / missed }
+        else { vx = 0.0; vy = 0.0 }
         center = c; missed = 0
     }
 }
@@ -57,8 +65,8 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
             .setBaseOptions(BaseOptions.builder().setDelegate(Delegate.GPU)
                 .setModelAssetPath("face_landmarker.task").build())
             .setRunningMode(mode).setNumFaces(MAX_FACES)
-            .setMinFaceDetectionConfidence(.6f).setMinFacePresenceConfidence(.6f)
-            .setMinTrackingConfidence(.6f).build())
+            .setMinFaceDetectionConfidence(.5f).setMinFacePresenceConfidence(.7f)
+            .setMinTrackingConfidence(.75f).build())
 
     private val still = landmarker(RunningMode.IMAGE)
     private val tracker = if (video) landmarker(RunningMode.VIDEO) else null
@@ -83,10 +91,27 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
                       (it.y() * b.height).toDouble().coerceIn(0.0, b.height - 1.0))
             }
         }.sortedByDescending { width(it) }
+        // The face mesh draws a face shape on anything; keep only those mostly on face skin (not a chest or a hand).
+        var seg: Mat? = null
+        val real = all.filter { p -> width(p) < .05 * b.width ||
+            isFace(p, seg ?: segment(b, Size(b.width.toDouble(), b.height.toDouble())).also { seg = it }) }
+        seg?.release()
         // The same face can come back twice: keep one, or it gets pasted twice and looks ghosted.
         val kept = mutableListOf<List<Point>>()
-        for (p in all) if (kept.none { k -> hypot(mean(k).x - mean(p).x, mean(k).y - mean(p).y) < .4 * width(k) }) kept += p
+        for (p in real) if (kept.none { k -> hypot(mean(k).x - mean(p).x, mean(k).y - mean(p).y) < .4 * width(k) }) kept += p
         return kept
+    }
+
+    private fun isFace(p: List<Point>, seg: Mat): Boolean {
+        val r = clip(Imgproc.boundingRect(MatOfPoint(*p.toTypedArray())), seg) ?: return false
+        val q = p.map { Point(it.x - r.x, it.y - r.y) }
+        val hull = MatOfInt(); val mp = MatOfPoint(*q.toTypedArray()); Imgproc.convexHull(mp, hull)
+        val poly = MatOfPoint(*hull.toArray().map { q[it] }.toTypedArray())
+        val m = Mat.zeros(r.height, r.width, CvType.CV_8UC1); Imgproc.fillConvexPoly(m, poly, Scalar(255.0))
+        val sr = seg.submat(r); val f = Mat(); Core.compare(sr, Scalar(3.0), f, Core.CMP_EQ); Core.bitwise_and(f, m, f)
+        val ok = Core.countNonZero(f) > 0.3 * max(1, Core.countNonZero(m))
+        listOf(hull, mp, poly, m, sr, f).forEach { it.release() }
+        return ok
     }
 
     private fun width(p: List<Point>) = p.maxOf { it.x } - p.minOf { it.x }
@@ -138,8 +163,9 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     }
 
     private fun nearest(p: List<Point>, x: Double, y: Double): Int {
-        p.forEachIndexed { i, q -> if (abs(q.x - x) < 1 && abs(q.y - y) < 1) return i }
-        return -1
+        var best = -1; var bd = 0.25
+        p.forEachIndexed { i, q -> val dd = (q.x - x) * (q.x - x) + (q.y - y) * (q.y - y); if (dd < bd) { bd = dd; best = i } }
+        return best
     }
 
     // ---------- tracking ----------
@@ -153,7 +179,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         val cs = dets.map { center(it, w, h) }
         val ws = dets.map { width(it) / w }
         val pairs = ts.indices.flatMap { i -> cs.indices.map { j ->
-            Triple(i, j, hypot(ts[i].center.x - cs[j].x, ts[i].center.y - cs[j].y)) } }.sortedBy { it.third }
+            Triple(i, j, ts[i].predicted().let { c -> hypot(c.x - cs[j].x, c.y - cs[j].y) }) } }.sortedBy { it.third }
         val usedT = BooleanArray(ts.size); val usedD = BooleanArray(dets.size)
         for ((i, j, d) in pairs) {
             // Only a face near where this person was, and about the same size (a chest or a hand is not).
@@ -165,16 +191,29 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         return ts.filterIndexed { i, _ -> !usedT[i] }
     }
 
+    /** Looks again for one lost person in a crop around where they should be (finds small and fast faces). */
+    private fun detectAround(b: Bitmap, t: Track): List<List<Point>> {
+        val side = (t.w * b.width * 3.5).toInt().coerceIn(96, min(b.width, b.height))
+        val c = t.predicted()
+        val x = ((c.x * b.width).toInt() - side / 2).coerceIn(0, b.width - side)
+        val y = ((c.y * b.height).toInt() - side / 2).coerceIn(0, b.height - side)
+        val crop = Bitmap.createBitmap(b, x, y, side, side)
+        val up = if (side < 384) Bitmap.createScaledBitmap(crop, 384, 384, true) else crop
+        val sc = side.toDouble() / up.width
+        val res = detect(up).map { p -> p.map { Point(x + it.x * sc, y + it.y * sc) } }
+        if (up !== crop) up.recycle(); if (crop !== b) crop.recycle()
+        return res
+    }
+
     private fun updateTracks(b: Bitmap, ts: Long?) {
         if (tracks.none { it.source != null }) return
         tracks.forEach { it.missed++ }
         val lost = assign(tracks, detect(b, ts), b.width, b.height)
-        // Fast motion: the tracker lost someone it saw a moment ago, so search the whole frame again.
-        if (ts != null && lost.any { it.source != null && it.missed < 15 }) {
-            val found = tracks.filter { it.missed == 0 }
-            val fresh = detect(b).filter { p -> val c = center(p, b.width, b.height)
-                found.none { hypot(it.center.x - c.x, it.center.y - c.y) < .08 } }
-            assign(lost, fresh, b.width, b.height)
+        for (t in lost.filter { it.source != null && (it.missed < 15 || ts == null) }) {
+            val taken = tracks.filter { it.missed == 0 }
+            val fresh = detectAround(b, t).filter { p -> val c = center(p, b.width, b.height)
+                taken.none { hypot(it.center.x - c.x, it.center.y - c.y) < .5 * it.w } }
+            assign(listOf(t), fresh, b.width, b.height)
         }
     }
 
@@ -184,14 +223,14 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     fun process(input: Bitmap, bg: Mat?, hue: Int?, fixed: List<List<Point>?>? = null): Bitmap {
         val bmp = argb(input)
         val frame = toRgb(bmp)
-        val needHair = tracks.any { it.source?.hair != null }
-        val segMask = if (bg != null || hue != null || needHair) segment(bmp, frame.size()) else null
+        val needSeg = bg != null || hue != null || tracks.any { it.source != null }
+        val segMask = if (needSeg) segment(bmp, frame.size()) else null
         if (fixed == null) updateTracks(bmp, null)
         tracks.forEachIndexed { k, t ->
             val s = t.source ?: return@forEachIndexed
             val p = if (fixed != null) fixed[k] else t.pts?.takeIf { t.missed == 0 }
             if (p != null) {
-                swapFace(frame, s, p)
+                swapFace(frame, s, p, segMask)
                 if (s.hair != null && segMask != null) recolorHair(frame, segMask, p, s.hair)
             }
         }
@@ -205,33 +244,58 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         return toBitmap(frame).also { frame.release() }
     }
 
-    /** Warps the new face onto dst, matches skin colour and blends a soft edge. Works only in the face's box. */
-    private fun swapFace(frame: Mat, s: SourceFace, dst: List<Point>) {
+    /**
+     * Warps the new face only where it really lands (no black gaps, no folded triangles, mouth left open),
+     * keeps the person's own hair, glasses and background in front, matches colour and shading, feathers the edge.
+     */
+    private fun swapFace(frame: Mat, s: SourceFace, dst: List<Point>, seg: Mat?) {
         val box = Imgproc.boundingRect(MatOfPoint(*dst.toTypedArray()))
-        val pad = (max(box.width, box.height) * 0.15).toInt() + 2
+        val fw = max(box.width, box.height)
+        val pad = (fw * 0.15).toInt() + 2
         val r = clip(Rect(box.x - pad, box.y - pad, box.width + 2 * pad, box.height + 2 * pad), frame) ?: return
         if (r.width < 8 || r.height < 8) return
         val d = dst.map { Point(it.x - r.x, it.y - r.y) }
         val warped = Mat.zeros(r.height, r.width, frame.type())
-        for (t in s.tris) warpTri(s.img, warped, t.map { s.pts[it] }, t.map { d[it] })
-        val hull = MatOfInt(); Imgproc.convexHull(MatOfPoint(*d.toTypedArray()), hull)
-        val hullPts = MatOfPoint(*hull.toArray().map { d[it] }.toTypedArray())
         val mask = Mat.zeros(r.height, r.width, CvType.CV_8UC1)
-        Imgproc.fillConvexPoly(mask, hullPts, Scalar(255.0))
+        for (t in s.tris) {
+            if (t.all { it in MOUTH_SET }) continue
+            val sp = t.map { s.pts[it] }; val dp = t.map { d[it] }
+            val a = area(dp[0], dp[1], dp[2])
+            if (abs(a) < 0.5 || a * area(sp[0], sp[1], sp[2]) < 0) continue // folded on a turned head
+            warpTri(s.img, warped, mask, sp, dp)
+        }
+        val mouth = MatOfPoint(*MOUTH.map { d[it] }.toTypedArray())
+        Imgproc.fillPoly(mask, listOf(mouth), Scalar(0.0)) // real teeth and tongue stay visible
+        if (seg != null) { // only face and body skin is replaced
+            val sr = seg.submat(r); val keep = Mat(); Core.inRange(sr, Scalar(2.0), Scalar(3.0), keep)
+            val m2 = Mat(); Core.bitwise_and(mask, keep, m2)
+            if (Core.countNonZero(m2) > 0.6 * Core.countNonZero(mask)) m2.copyTo(mask)
+            listOf(sr, keep, m2).forEach { it.release() }
+        }
+        if (Core.countNonZero(mask) < 50) { listOf(warped, mask, mouth).forEach { it.release() }; return }
         val roi = frame.submat(r)
         matchColor(warped, roi, mask)
-        val k = (max(box.width, box.height) * 0.03).toInt().coerceAtLeast(1)
-        Imgproc.erode(mask, mask, Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(2.0 * k + 1, 2.0 * k + 1)))
-        val nz = Mat(); Core.findNonZero(mask, nz)
-        try {
-            // Poisson ("seamless") blend: takes the new face's detail and the old face's lighting, no ghosting.
-            val br = Imgproc.boundingRect(nz)
-            val out = Mat()
-            Photo.seamlessClone(warped, roi, mask, Point((br.x + br.width / 2).toDouble(), (br.y + br.height / 2).toDouble()),
-                out, Photo.NORMAL_CLONE)
-            out.copyTo(roi); out.release()
-        } catch (e: Exception) { warped.copyTo(roi, mask) }
-        listOf(warped, hull, hullPts, mask, roi, nz).forEach { it.release() }
+        relight(warped, roi, mask, fw)
+        val k = (fw * 0.03).toInt().coerceAtLeast(2)
+        Imgproc.erode(mask, mask, ellipse(2 * k))
+        val alpha = Mat(); mask.convertTo(alpha, CvType.CV_32F, 1 / 255.0)
+        Imgproc.GaussianBlur(alpha, alpha, Size(4.0 * k + 1, 4.0 * k + 1), 0.0)
+        val a3 = Mat(); Core.merge(listOf(alpha, alpha, alpha), a3)
+        val wf = Mat(); warped.convertTo(wf, CvType.CV_32FC3); val rf = Mat(); roi.convertTo(rf, CvType.CV_32FC3)
+        Core.subtract(wf, rf, wf); Core.multiply(wf, a3, wf); Core.add(rf, wf, rf); rf.convertTo(roi, frame.type())
+        listOf(warped, mask, mouth, roi, alpha, a3, wf, rf).forEach { it.release() }
+    }
+
+    /** Moves the person's shading (light direction, shadows) onto the new face: ratio of blurred images. */
+    private fun relight(src: Mat, dst: Mat, mask: Mat, fw: Int) {
+        val ks = ((fw / 6) or 1).coerceAtLeast(3).toDouble(); val sz = Size(ks, ks)
+        val m = Mat(); mask.convertTo(m, CvType.CV_32F, 1 / 255.0); val m3 = Mat(); Core.merge(listOf(m, m, m), m3)
+        fun low(x: Mat): Mat { val f = Mat(); x.convertTo(f, CvType.CV_32FC3); Core.multiply(f, m3, f)
+            Imgproc.GaussianBlur(f, f, sz, 0.0); Core.add(f, Scalar.all(1.0), f); return f }
+        val ls = low(src); val ld = low(dst); val g = Mat(); Core.divide(ld, ls, g)
+        Core.min(g, Scalar.all(1.5), g); Core.max(g, Scalar.all(0.67), g)
+        val sf = Mat(); src.convertTo(sf, CvType.CV_32FC3); Core.multiply(sf, g, sf); sf.convertTo(src, src.type())
+        listOf(m, m3, ls, ld, g, sf).forEach { it.release() }
     }
 
     /** Gives the new face the lighting and skin tone of the face it covers (Lab mean and spread). */
@@ -246,25 +310,26 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         val m1 = ma.toArray(); val s1 = sa.toArray(); val m2 = mb.toArray(); val s2 = sb.toArray()
         val ch = ArrayList<Mat>(); Core.split(a, ch)
         for (c in 0..2) {
-            val g = (s2[c] / max(s1[c], 1.0)).coerceIn(0.6, 1.6)
+            val g = (s2[c] / max(s1[c], 1.0)).coerceIn(if (c == 0) 0.7 else 0.85, if (c == 0) 1.4 else 1.2)
             ch[c].convertTo(ch[c], -1, g, m2[c] - g * m1[c])
         }
         Core.merge(ch, a); Imgproc.cvtColor(a, src, Imgproc.COLOR_Lab2RGB)
         (listOf(inner, a, b, ma, sa, mb, sb) + ch).forEach { it.release() }
     }
 
-    private fun warpTri(src: Mat, dst: Mat, s: List<Point>, d: List<Point>) {
+    private fun warpTri(src: Mat, dst: Mat, cover: Mat, s: List<Point>, d: List<Point>) {
         val r1 = clip(Imgproc.boundingRect(MatOfPoint(*s.toTypedArray())), src) ?: return
         val r2 = clip(Imgproc.boundingRect(MatOfPoint(*d.toTypedArray())), dst) ?: return
         val s1 = MatOfPoint2f(*s.map { Point(it.x - r1.x, it.y - r1.y) }.toTypedArray())
         val dRel = d.map { Point(it.x - r2.x, it.y - r2.y) }
         val m = Imgproc.getAffineTransform(s1, MatOfPoint2f(*dRel.toTypedArray()))
-        val patch = Mat()
-        Imgproc.warpAffine(src.submat(r1), patch, m, r2.size(), Imgproc.INTER_CUBIC, Core.BORDER_REFLECT_101)
+        val sub = src.submat(r1); val patch = Mat()
+        Imgproc.warpAffine(sub, patch, m, r2.size(), Imgproc.INTER_CUBIC, Core.BORDER_REFLECT_101)
         val mask = Mat.zeros(r2.height, r2.width, CvType.CV_8UC1)
         Imgproc.fillConvexPoly(mask, MatOfPoint(*dRel.toTypedArray()), Scalar(255.0))
-        patch.copyTo(dst.submat(r2), mask)
-        patch.release(); mask.release(); m.release(); s1.release()
+        val dr = dst.submat(r2); patch.copyTo(dr, mask)
+        val cr = cover.submat(r2); Core.bitwise_or(cr, mask, cr)
+        listOf(sub, patch, mask, m, s1, dr, cr).forEach { it.release() }
     }
 
     private fun clip(r: Rect, m: Mat): Rect? {
