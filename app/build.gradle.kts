@@ -11,8 +11,14 @@ android {
         minSdk = 29; targetSdk = 35; versionCode = 11; versionName = "2.6"
         ndk { abiFilters += "arm64-v8a" } // phones only: drops x86/32-bit copies of OpenCV and MediaPipe
     }
+    // A fixed key kept in the repo, so every build installs on the phone and updates the last one.
+    // shortcut: not a secret, fine for a sideloaded personal app; use a private key in CI secrets before any store release.
+    signingConfigs {
+        create("phone") { storeFile = file("facestudio.keystore"); storePassword = "android"; keyAlias = "facestudio"; keyPassword = "android" }
+    }
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("phone")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
