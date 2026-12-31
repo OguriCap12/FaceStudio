@@ -15,25 +15,29 @@ import org.opencv.android.Utils
 import org.opencv.core.*
 import org.opencv.imgproc.Imgproc
 import org.opencv.imgproc.Subdiv2D
+import org.opencv.photo.Photo
 import java.io.File
 import kotlin.math.*
 
 const val MAX_SECONDS = 120
 const val MAX_FACES = 4
-private const val BATCH = 6 // frames decoded per call
+private const val BATCH = 4 // frames decoded per call
+private const val VIDEO_SIDE = 1080 // quality over speed
 
 /** A replacement face: its picture, landmarks and mesh. */
-class SourceFace(val img: Mat, val pts: List<Point>, val tris: List<IntArray>)
+class SourceFace(val img: Mat, val pts: List<Point>, val tris: List<IntArray>, val hair: DoubleArray?)
 
 /** A person found in the user's video or photo. center is 0..1 of the frame. */
-class Person(val thumb: Bitmap, val center: Point)
+class Person(val thumb: Bitmap, val center: Point, val width: Double)
 
-private class Track(var center: Point, val source: SourceFace?) {
+private class Track(var center: Point, var w: Double, val source: SourceFace?) {
     var pts: List<Point>? = null
+    var raw: List<Point>? = null
     var missed = 99
 
     /** Smooths jitter when the face is still, follows instantly when it moves fast. */
-    fun update(p: List<Point>, c: Point) {
+    fun update(p: List<Point>, c: Point, wn: Double) {
+        raw = p; w = wn
         val old = pts
         pts = if (old == null || missed > 2) p else {
             val size = max(1.0, p.maxOf { it.x } - p.minOf { it.x })
@@ -53,7 +57,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
             .setBaseOptions(BaseOptions.builder().setDelegate(Delegate.GPU)
                 .setModelAssetPath("face_landmarker.task").build())
             .setRunningMode(mode).setNumFaces(MAX_FACES)
-            .setMinFaceDetectionConfidence(.35f).setMinFacePresenceConfidence(.35f)
+            .setMinFaceDetectionConfidence(.6f).setMinFacePresenceConfidence(.6f)
             .setMinTrackingConfidence(.6f).build())
 
     private val still = landmarker(RunningMode.IMAGE)
@@ -73,13 +77,20 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     private fun detect(b: Bitmap, ts: Long? = null): List<List<Point>> {
         val img = BitmapImageBuilder(b).build()
         val r = if (ts != null && tracker != null) tracker.detectForVideo(img, ts) else still.detect(img)
-        return r.faceLandmarks().map { lm ->
+        val all = r.faceLandmarks().map { lm ->
             lm.take(468).map {
                 Point((it.x() * b.width).toDouble().coerceIn(0.0, b.width - 1.0),
                       (it.y() * b.height).toDouble().coerceIn(0.0, b.height - 1.0))
             }
-        }
+        }.sortedByDescending { width(it) }
+        // The same face can come back twice: keep one, or it gets pasted twice and looks ghosted.
+        val kept = mutableListOf<List<Point>>()
+        for (p in all) if (kept.none { k -> hypot(mean(k).x - mean(p).x, mean(k).y - mean(p).y) < .4 * width(k) }) kept += p
+        return kept
     }
+
+    private fun width(p: List<Point>) = p.maxOf { it.x } - p.minOf { it.x }
+    private fun mean(p: List<Point>) = Point(p.sumOf { it.x } / p.size, p.sumOf { it.y } / p.size)
 
     private fun center(p: List<Point>, w: Int, h: Int) =
         Point(p.sumOf { it.x } / p.size / w, p.sumOf { it.y } / p.size / h)
@@ -92,7 +103,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
             val pad = r.width / 4
             val x = max(0, r.x - pad); val y = max(0, r.y - pad)
             val w = min(b.width - x, r.width + 2 * pad); val h = min(b.height - y, r.height + 2 * pad)
-            Person(Bitmap.createBitmap(b, x, y, max(1, w), max(1, h)), center(p, b.width, b.height))
+            Person(Bitmap.createBitmap(b, x, y, max(1, w), max(1, h)), center(p, b.width, b.height), width(p) / b.width)
         }.sortedBy { it.center.x }
     }
 
@@ -104,7 +115,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
             val count = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toInt() ?: 1
             for (k in listOf(0, fps / 2, fps, 2 * fps, 3 * fps).filter { it < count }) {
                 val f = mmr.getFrameAtIndex(k) ?: continue
-                val found = scan(shrink(f, 720, 16)); f.recycle()
+                val found = scan(shrink(f, VIDEO_SIDE, 16)); f.recycle()
                 if (found.isNotEmpty()) return found
             }
             return emptyList()
@@ -112,7 +123,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     }
 
     fun makeSource(input: Bitmap): SourceFace? {
-        val bmp = shrink(argb(input), 1024)
+        val bmp = shrink(argb(input), 1536)
         val pts = detect(bmp).maxByOrNull { p -> p.maxOf { it.x } - p.minOf { it.x } } ?: return null
         val sub = Subdiv2D(Rect(0, 0, bmp.width, bmp.height))
         pts.forEach { sub.insert(it) }
@@ -122,7 +133,8 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
             val idx = IntArray(3) { k -> nearest(pts, a[i + 2 * k].toDouble(), a[i + 2 * k + 1].toDouble()) }
             if (idx.all { it >= 0 } && idx.distinct().size == 3) tris += idx
         }
-        return SourceFace(toRgb(bmp), pts, tris)
+        val img = toRgb(bmp)
+        return SourceFace(img, pts, tris, hairColor(img, segment(bmp, img.size())))
     }
 
     private fun nearest(p: List<Point>, x: Double, y: Double): Int {
@@ -133,17 +145,22 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     // ---------- tracking ----------
 
     fun startTracks(people: List<Person>, sources: Map<Int, SourceFace>) {
-        tracks = people.mapIndexed { i, p -> Track(p.center, sources[i]) }
+        tracks = people.mapIndexed { i, p -> Track(p.center, p.width, sources[i]) }
     }
 
     /** Matches faces in this frame to the people, nearest first. Returns the people not found. */
     private fun assign(ts: List<Track>, dets: List<List<Point>>, w: Int, h: Int): List<Track> {
         val cs = dets.map { center(it, w, h) }
+        val ws = dets.map { width(it) / w }
         val pairs = ts.indices.flatMap { i -> cs.indices.map { j ->
             Triple(i, j, hypot(ts[i].center.x - cs[j].x, ts[i].center.y - cs[j].y)) } }.sortedBy { it.third }
         val usedT = BooleanArray(ts.size); val usedD = BooleanArray(dets.size)
-        for ((i, j, d) in pairs) if (!usedT[i] && !usedD[j] && d < .35) {
-            usedT[i] = true; usedD[j] = true; ts[i].update(dets[j], cs[j])
+        for ((i, j, d) in pairs) {
+            // Only a face near where this person was, and about the same size (a chest or a hand is not).
+            val near = d < max(.06, 1.5 * ts[i].w); val size = ws[j] / max(ts[i].w, 1e-3)
+            if (!usedT[i] && !usedD[j] && near && size in .55..1.8) {
+                usedT[i] = true; usedD[j] = true; ts[i].update(dets[j], cs[j], ws[j])
+            }
         }
         return ts.filterIndexed { i, _ -> !usedT[i] }
     }
@@ -163,14 +180,20 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
 
     // ---------- one frame ----------
 
-    fun process(input: Bitmap, bg: Mat?, hue: Int?, ts: Long? = null): Bitmap {
+    /** fixed: face positions per person worked out beforehand (video), else found in this picture. */
+    fun process(input: Bitmap, bg: Mat?, hue: Int?, fixed: List<List<Point>?>? = null): Bitmap {
         val bmp = argb(input)
         val frame = toRgb(bmp)
-        val segMask = if (bg != null || hue != null) segment(bmp, frame.size()) else null
-        updateTracks(bmp, ts)
-        for (t in tracks) {
-            val s = t.source ?: continue; val p = t.pts ?: continue
-            if (t.missed <= 2) swapFace(frame, s, p) // a missed frame or two keeps the last face, so it does not flicker
+        val needHair = tracks.any { it.source?.hair != null }
+        val segMask = if (bg != null || hue != null || needHair) segment(bmp, frame.size()) else null
+        if (fixed == null) updateTracks(bmp, null)
+        tracks.forEachIndexed { k, t ->
+            val s = t.source ?: return@forEachIndexed
+            val p = if (fixed != null) fixed[k] else t.pts?.takeIf { t.missed == 0 }
+            if (p != null) {
+                swapFace(frame, s, p)
+                if (s.hair != null && segMask != null) recolorHair(frame, segMask, p, s.hair)
+            }
         }
         if (hue != null && segMask != null) recolor(frame, segMask, hue)
         if (bg != null && segMask != null) {
@@ -197,16 +220,18 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         Imgproc.fillConvexPoly(mask, hullPts, Scalar(255.0))
         val roi = frame.submat(r)
         matchColor(warped, roi, mask)
-        val k = (max(box.width, box.height) * 0.05).toInt().coerceAtLeast(1)
+        val k = (max(box.width, box.height) * 0.03).toInt().coerceAtLeast(1)
         Imgproc.erode(mask, mask, Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(2.0 * k + 1, 2.0 * k + 1)))
-        val a = Mat(); mask.convertTo(a, CvType.CV_32F, 1 / 255.0)
-        Imgproc.GaussianBlur(a, a, Size(4.0 * k + 1, 4.0 * k + 1), 0.0)
-        val a3 = Mat(); Core.merge(listOf(a, a, a), a3)
-        val wf = Mat(); warped.convertTo(wf, CvType.CV_32FC3)
-        val rf = Mat(); roi.convertTo(rf, CvType.CV_32FC3)
-        Core.subtract(wf, rf, wf); Core.multiply(wf, a3, wf); Core.add(rf, wf, rf)
-        rf.convertTo(roi, frame.type())
-        listOf(warped, hull, hullPts, mask, roi, a, a3, wf, rf).forEach { it.release() }
+        val nz = Mat(); Core.findNonZero(mask, nz)
+        try {
+            // Poisson ("seamless") blend: takes the new face's detail and the old face's lighting, no ghosting.
+            val br = Imgproc.boundingRect(nz)
+            val out = Mat()
+            Photo.seamlessClone(warped, roi, mask, Point((br.x + br.width / 2).toDouble(), (br.y + br.height / 2).toDouble()),
+                out, Photo.NORMAL_CLONE)
+            out.copyTo(roi); out.release()
+        } catch (e: Exception) { warped.copyTo(roi, mask) }
+        listOf(warped, hull, hullPts, mask, roi, nz).forEach { it.release() }
     }
 
     /** Gives the new face the lighting and skin tone of the face it covers (Lab mean and spread). */
@@ -235,7 +260,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         val dRel = d.map { Point(it.x - r2.x, it.y - r2.y) }
         val m = Imgproc.getAffineTransform(s1, MatOfPoint2f(*dRel.toTypedArray()))
         val patch = Mat()
-        Imgproc.warpAffine(src.submat(r1), patch, m, r2.size(), Imgproc.INTER_LINEAR, Core.BORDER_REFLECT_101)
+        Imgproc.warpAffine(src.submat(r1), patch, m, r2.size(), Imgproc.INTER_CUBIC, Core.BORDER_REFLECT_101)
         val mask = Mat.zeros(r2.height, r2.width, CvType.CV_8UC1)
         Imgproc.fillConvexPoly(mask, MatOfPoint(*dRel.toTypedArray()), Scalar(255.0))
         patch.copyTo(dst.submat(r2), mask)
@@ -269,6 +294,39 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         listOf(mask, hsv, rec).plus(ch).forEach { it.release() }
     }
 
+    /** Mean Lab colour of the hair in a picture (segmenter class 1), or null if there is little hair. */
+    private fun hairColor(img: Mat, segMask: Mat): DoubleArray? {
+        val m = Mat(); Core.compare(segMask, Scalar(1.0), m, Core.CMP_EQ)
+        try {
+            if (Core.countNonZero(m) < 400) return null
+            val lab = Mat(); Imgproc.cvtColor(img, lab, Imgproc.COLOR_RGB2Lab)
+            val mean = Core.mean(lab, m); lab.release()
+            return doubleArrayOf(mean.`val`[0], mean.`val`[1], mean.`val`[2])
+        } finally { m.release(); segMask.release() }
+    }
+
+    /** Shifts the colour of the hair around this face towards the new face's hair; keeps its strands and shading. */
+    private fun recolorHair(frame: Mat, segMask: Mat, face: List<Point>, target: DoubleArray) {
+        val b = Imgproc.boundingRect(MatOfPoint(*face.toTypedArray()))
+        val r = clip(Rect(b.x - (b.width * .6).toInt(), b.y - (b.height * .9).toInt(),
+            (b.width * 2.2).toInt(), (b.height * 2.0).toInt()), frame) ?: return
+        val m = Mat(); Core.compare(segMask.submat(r), Scalar(1.0), m, Core.CMP_EQ)
+        if (Core.countNonZero(m) < 200) { m.release(); return }
+        val roi = frame.submat(r)
+        val lab = Mat(); Imgproc.cvtColor(roi, lab, Imgproc.COLOR_RGB2Lab)
+        val mean = Core.mean(lab, m)
+        val ch = ArrayList<Mat>(); Core.split(lab, ch)
+        for (c in 0..2) ch[c].convertTo(ch[c], -1, 1.0, (target[c] - mean.`val`[c]) * if (c == 0) .8 else 1.0)
+        Core.merge(ch, lab)
+        val rec = Mat(); Imgproc.cvtColor(lab, rec, Imgproc.COLOR_Lab2RGB)
+        // soft edge so the hair line does not look cut out
+        val a = Mat(); m.convertTo(a, CvType.CV_32F, 1 / 255.0); Imgproc.GaussianBlur(a, a, Size(9.0, 9.0), 0.0)
+        val a3 = Mat(); Core.merge(listOf(a, a, a), a3)
+        val rf = Mat(); rec.convertTo(rf, CvType.CV_32FC3); val of = Mat(); roi.convertTo(of, CvType.CV_32FC3)
+        Core.subtract(rf, of, rf); Core.multiply(rf, a3, rf); Core.add(of, rf, of); of.convertTo(roi, frame.type())
+        (listOf(m, roi, lab, rec, a, a3, rf, of) + ch).forEach { it.release() }
+    }
+
     // ---------- video ----------
 
     private fun videoFps(mmr: MediaMetadataRetriever): Int {
@@ -277,32 +335,87 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         return (count * 1000f / max(1L, durMs)).roundToInt().coerceIn(1, 60)
     }
 
-    /** Decodes in one pass, in batches, and encodes on the phone's video chip. Keeps the sound. */
+    private fun frames(mmr: MediaMetadataRetriever, n: Int, each: (Int, Bitmap) -> Unit) {
+        val params = MediaMetadataRetriever.BitmapParams().apply { preferredConfig = Bitmap.Config.ARGB_8888 }
+        var i = 0
+        while (i < n) {
+            val batch = mmr.getFramesAtIndex(i, min(BATCH, n - i), params)
+            if (batch.isEmpty()) break
+            for (f in batch) {
+                val small = shrink(f, VIDEO_SIDE, 16)
+                if (small !== f) f.recycle()
+                each(i, small); small.recycle(); i++
+            }
+        }
+    }
+
+    /**
+     * Two passes. 1: find every person's face in every frame. Then drop one- or two-frame mistakes
+     * (a chest or a hand taken for a face), fill short gaps and smooth with past and future frames.
+     * 2: draw. Video is read in one go per pass and encoded on the phone's video chip, with the sound.
+     */
     fun processVideo(ctx: Context, uri: Uri, bg: Mat?, hue: Int?, onProgress: (Float) -> Unit): File {
         val mmr = MediaMetadataRetriever(); mmr.setDataSource(ctx, uri)
         val count = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)!!.toInt()
         val fps = videoFps(mmr)
         val n = min(count, fps * MAX_SECONDS)
         val out = File(ctx.cacheDir, "faceStudio_${System.currentTimeMillis()}.mp4")
-        val params = MediaMetadataRetriever.BitmapParams().apply { preferredConfig = Bitmap.Config.ARGB_8888 }
         var writer: Mp4Writer? = null
         try {
-            var i = 0
-            while (i < n) {
-                val batch = mmr.getFramesAtIndex(i, min(BATCH, n - i), params)
-                if (batch.isEmpty()) break
-                for (f in batch) {
-                    val small = shrink(f, 720, 16)
-                    if (small !== f) f.recycle()
-                    val res = process(small, bg, hue, i * 1000L / fps)
-                    val w = writer ?: Mp4Writer(out, res.width, res.height, fps, ctx, uri).also { writer = it }
-                    w.write(res); res.recycle(); small.recycle()
-                    i++; onProgress(i.toFloat() / n)
-                }
+            val swapping = tracks.any { it.source != null }
+            val path = List(tracks.size) { arrayOfNulls<FloatArray>(n) }
+            if (swapping) frames(mmr, n) { i, f ->
+                updateTracks(f, i * 1000L / fps)
+                tracks.forEachIndexed { k, t -> if (t.missed == 0) t.raw?.let { path[k][i] = flat(it) } }
+                onProgress(.4f * (i + 1) / n)
+            }
+            val smooth = path.map { clean(it) }
+            val p0 = if (swapping) .4f else 0f
+            frames(mmr, n) { i, f ->
+                val res = process(f, bg, hue, smooth.map { a -> a[i]?.let { unflat(it) } })
+                val w = writer ?: Mp4Writer(out, res.width, res.height, fps, ctx, uri).also { writer = it }
+                w.write(res); res.recycle()
+                onProgress(p0 + (1 - p0) * (i + 1) / n)
             }
             writer?.finish() ?: error("Could not read the video's frames")
         } finally { mmr.release() }
         return out
+    }
+
+    private fun flat(p: List<Point>) = FloatArray(p.size * 2) { if (it % 2 == 0) p[it / 2].x.toFloat() else p[it / 2].y.toFloat() }
+    private fun unflat(a: FloatArray) = List(a.size / 2) { Point(a[2 * it].toDouble(), a[2 * it + 1].toDouble()) }
+
+    private fun clean(src: Array<FloatArray?>): Array<FloatArray?> {
+        val n = src.size; val a = src.copyOf()
+        var i = 0
+        while (i < n) { // a face seen for under 3 frames in a row is a mistake
+            if (a[i] == null) { i++; continue }
+            var j = i; while (j < n && a[j] != null) j++
+            if (j - i < 3 && n >= 3) for (x in i until j) a[x] = null
+            i = j
+        }
+        i = 0
+        while (i < n) { // fill gaps up to 5 frames
+            if (a[i] != null) { i++; continue }
+            var j = i; while (j < n && a[j] == null) j++
+            if (i > 0 && j < n && j - i <= 5) {
+                val p = a[i - 1]!!; val q = a[j]!!
+                for (x in i until j) { val u = (x - i + 1f) / (j - i + 1); a[x] = FloatArray(p.size) { p[it] + (q[it] - p[it]) * u } }
+            }
+            i = j
+        }
+        val wt = floatArrayOf(1f, 4f, 6f, 4f, 1f)
+        return Array(n) { x ->
+            val c = a[x] ?: return@Array null
+            val fw = (0 until c.size / 2).maxOf { c[2 * it] } - (0 until c.size / 2).minOf { c[2 * it] }
+            val prev = a.getOrNull(x - 1)
+            val fast = prev != null && abs(prev[0] - c[0]) + abs(prev[1] - c[1]) > .08f * fw
+            val r = if (fast) 1 else 2 // fast motion: smooth less so the face does not trail behind
+            val acc = FloatArray(c.size); var ws = 0f
+            for (d in -r..r) { val q = a.getOrNull(x + d) ?: continue; val w = wt[d + 2]; for (t in acc.indices) acc[t] += q[t] * w; ws += w }
+            for (t in acc.indices) acc[t] /= ws
+            acc
+        }
     }
 
     fun shrink(b: Bitmap, maxSide: Int = 720, align: Int = 2): Bitmap {

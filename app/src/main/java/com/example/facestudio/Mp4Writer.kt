@@ -31,7 +31,7 @@ class Mp4Writer(file: File, private val w: Int, private val h: Int, private val 
     init {
         val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, (w.toLong() * h * fps / 5).toInt().coerceIn(2_000_000, 12_000_000))
+            setInteger(MediaFormat.KEY_BIT_RATE, (w.toLong() * h * fps / 5).toInt().coerceIn(4_000_000, 20_000_000))
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }

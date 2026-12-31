@@ -241,13 +241,13 @@ fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bit
             eng.startTracks(people, sources)
             val bgMat = bg?.let { eng.toRgb(it) }
             return if (isVideo) {
-                save(ctx, eng.processVideo(ctx, media, bgMat, hue, onProgress), true)
+                openInGallery(ctx, save(ctx, eng.processVideo(ctx, media, bgMat, hue, onProgress), true), true)
                 "Done! Saved to Movies/FaceStudio 🎉"
             } else {
                 val out = eng.process(eng.shrink(loadBitmap(ctx, media), 1600), bgMat, hue)
                 val f = File(ctx.cacheDir, "faceStudio_${System.currentTimeMillis()}.png")
                 f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                save(ctx, f, false)
+                openInGallery(ctx, save(ctx, f, false), false)
                 "Done! Saved to Pictures/FaceStudio 🎉"
             }
         } finally { sources.values.forEach { it.img.release() } }
@@ -259,7 +259,14 @@ fun loadBitmap(ctx: Context, uri: Uri): Bitmap =
         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }.copy(Bitmap.Config.ARGB_8888, false)
 
-fun save(ctx: Context, file: File, video: Boolean) {
+/** Opens the finished file in the phone's Photos/Gallery app. */
+fun openInGallery(ctx: Context, uri: Uri, video: Boolean) {
+    val i = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, if (video) "video/mp4" else "image/png")
+        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { ctx.startActivity(i) }
+}
+
+fun save(ctx: Context, file: File, video: Boolean): Uri {
     val values = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
         put(MediaStore.MediaColumns.MIME_TYPE, if (video) "video/mp4" else "image/png")
@@ -268,4 +275,6 @@ fun save(ctx: Context, file: File, video: Boolean) {
     val col = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
     val uri = ctx.contentResolver.insert(col, values)!!
     ctx.contentResolver.openOutputStream(uri)!!.use { o -> file.inputStream().use { it.copyTo(o) } }
+    file.delete()
+    return uri
 }
