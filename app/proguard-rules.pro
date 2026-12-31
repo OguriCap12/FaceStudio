@@ -3,3 +3,6 @@
 -keep class com.google.protobuf.** { *; }
 -keep class org.opencv.** { *; }
 -dontwarn **
+# MediaPipe's logger (Flogger) finds its backend by class name; without these, face detection crashes.
+-keep class com.google.common.flogger.** { *; }
+-keep class com.google.common.** { *; }

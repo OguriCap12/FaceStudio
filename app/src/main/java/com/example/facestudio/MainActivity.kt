@@ -82,7 +82,8 @@ fun Studio() {
             scope.launch(Dispatchers.Default) {
                 val found = runCatching {
                     Engine(ctx).use { e -> if (video) e.scanVideo(ctx, u) else e.scan(e.shrink(loadBitmap(ctx, u), 1600)) }
-                }.getOrDefault(emptyList())
+                }.onFailure { status = "Error while finding faces: ${it.message ?: it.javaClass.simpleName}" }
+                    .getOrDefault(emptyList())
                 people = found.take(MAX_FACES); scanning = false
             }
         }
@@ -184,7 +185,7 @@ fun Studio() {
         }
         if (busy) LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
             color = Color(0xFFEC4899), trackColor = CardBg)
-        status?.takeIf { !busy }?.let { s ->
+        status?.takeIf { !busy && !scanning }?.let { s ->
             val err = s.startsWith("Error") || s.startsWith("No face")
             Text(s, color = if (err) Color(0xFFFF8A8A) else Color(0xFF7CE3A1), fontSize = 14.sp,
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
