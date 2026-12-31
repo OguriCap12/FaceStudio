@@ -30,7 +30,7 @@ class Engine(ctx: Context) : AutoCloseable {
             .setRunningMode(RunningMode.IMAGE).setNumFaces(1).build())
     private val segmenter = ImageSegmenter.createFromOptions(ctx,
         ImageSegmenter.ImageSegmenterOptions.builder()
-            .setBaseOptions(BaseOptions.builder().setDelegate(Delegate.GPU)
+            .setBaseOptions(BaseOptions.builder().setDelegate(Delegate.CPU) // GPU delegate breaks this model on Mali ("batch size mismatch")
                 .setModelAssetPath("selfie_multiclass_256x256.tflite").build())
             .setRunningMode(RunningMode.IMAGE)
             .setOutputCategoryMask(true).setOutputConfidenceMasks(false).build())
