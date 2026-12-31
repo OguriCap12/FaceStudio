@@ -154,6 +154,30 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     private val aiDir = File(ctx.filesDir, "ai")
     private var aiSwap: AiSwap? = null
     private fun ai() = aiSwap ?: AiSwap(aiDir, Runtime.getRuntime().availableProcessors()).also { aiSwap = it }
+    private var finderAi: FaceFinder? = null
+    private fun finder() = finderAi ?: FaceFinder(aiDir, Runtime.getRuntime().availableProcessors()).also { finderAi = it }
+
+    /** Where to look for a person this frame (px) and how far: their MediaPipe face if found, else where they should be. */
+    private fun ref(t: Track, w: Int, h: Int): Pair<Point, Double>? {
+        if (t.source == null) return null
+        t.raw?.takeIf { t.missed == 0 }?.let { r -> val b = bounds(r); return Point(b.x + b.width / 2.0, b.y + b.height / 2.0) to .6 * b.width }
+        val c = t.predicted(); return Point(c.x * w, c.y * h) to max(.06, 1.5 * t.w) * w * (1 + .1 * min(t.missed, 20))
+    }
+
+    /** 68 points per person in this frame (RGB) from SCRFD + 2DFAN4, which also find turned heads; each takes the nearest face in reach. */
+    private fun find68(rgb: Mat, refs: List<Pair<Point, Double>?>): List<List<Point>?> {
+        if (refs.all { it == null }) return refs.map { null }
+        val boxes = finder().find(rgb).toMutableList()
+        return refs.map { ref ->
+            val (c, reach) = ref ?: return@map null
+            fun d(b: DoubleArray) = hypot((b[0] + b[2]) / 2 - c.x, (b[1] + b[3]) / 2 - c.y)
+            val b = boxes.minByOrNull(::d)?.takeIf { d(it) < reach } ?: return@map null
+            boxes.remove(b); finder().landmarks(rgb, b)
+        }
+    }
+
+    private var beardAi: Debeard? = null
+    private fun debeard() = beardAi ?: Debeard(aiDir, Runtime.getRuntime().availableProcessors()).also { beardAi = it }
 
     // ---------- tracking ----------
 
@@ -215,10 +239,10 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
 
     // ---------- one frame ----------
 
-    /** fixed: face positions per person worked out beforehand (video), else found in this picture.
-     *  fade (video): per person, how strongly the new face is shown. */
+    /** fixed / fixed68: each person's 468 (MediaPipe) and 68 (side-view proof) points worked out beforehand (video),
+     *  else found in this picture. fade (video): per person, how strongly the new face is shown. */
     fun process(input: Bitmap, bg: Mat?, hue: Int?, fixed: List<List<Point>?>? = null,
-                fade: List<Double>? = null): Bitmap {
+                fixed68: List<List<Point>?>? = null, fade: List<Double>? = null): Bitmap {
         val bmp = argb(input)
         val frame = toRgb(bmp)
         val needSeg = bg != null || hue != null
@@ -227,10 +251,14 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         tracks.forEachIndexed { k, t ->
             val s = t.source ?: return@forEachIndexed
             val p = if (fixed != null) fixed[k] else t.pts?.takeIf { t.missed == 0 }
-            if (p != null) {
+            val p68 = if (fixed68 != null) fixed68[k] else p?.let { q -> val b = bounds(q)
+                find68(frame, listOf(Point(b.x + b.width / 2.0, b.y + b.height / 2.0) to .6 * b.width))[0] }
+            if (p != null || p68 != null) {
                 val f = fade?.get(k) ?: 1.0
-                ai().swap(frame, p, s, f)
-            } else t.look.color = null // after a cut or gap, start from the new picture's colour
+                // beard removal needs MediaPipe's points: on full profiles (none) a little beard can show
+                if (p != null && (t.look.beard ?: hasBeard(frame, p).also { t.look.beard = it })) debeard().apply(frame, p, t.look)
+                ai().swap(frame, p68?.let { five68(it) } ?: five(p!!), p68, s, f, restore = if (t.look.beard == true) 1.0 else .8)
+            } else { t.look.color = null; t.look.beardPrev?.release(); t.look.beardPrev = null } // after a cut or gap, start fresh
         }
         if (hue != null && segMask != null) recolor(frame, segMask, hue)
         if (bg != null && segMask != null) {
@@ -305,19 +333,29 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         try {
             val swapping = tracks.any { it.source != null }
             val path = List(tracks.size) { arrayOfNulls<FloatArray>(n) }
+            val path68 = List(tracks.size) { arrayOfNulls<FloatArray>(n) }
             var tw = 1; var th = 1 // the size faces were found at
             if (swapping) frames(mmr, n, hd = false) { i, f ->
                 tw = f.width; th = f.height
                 updateTracks(f, i * 1000L / fps)
                 tracks.forEachIndexed { k, t -> if (t.missed == 0) t.raw?.let { path[k][i] = flat(it) } }
+                val rgb = toRgb(f)
+                find68(rgb, tracks.map { ref(it, f.width, f.height) }).forEachIndexed { k, p -> if (p != null) {
+                    path68[k][i] = flat(p)
+                    val t = tracks[k]; if (t.missed > 0) { // MediaPipe lost the turned head: keep following it
+                        val b = bounds(p); t.center = Point((b.x + b.width / 2.0) / f.width, (b.y + b.height / 2.0) / f.height); t.w = b.width.toDouble() / f.width
+                    }
+                } }
+                rgb.release()
                 onProgress(.4f * (i + 1) / n)
             }
             val smooth = path.map { clean(it, max(5, fps / 4)).also { _ -> it.fill(null) } } // bridge up to a quarter second
+            val smooth68 = path68.map { clean(it, max(5, fps / 4)).also { _ -> it.fill(null) } }
             val p0 = if (swapping) .4f else 0f
             frames(mmr, n, hd = true) { i, f ->
                 val sx = f.width.toDouble() / tw; val sy = f.height.toDouble() / th
                 val res = process(f, bg, hue, smooth.map { a -> a[i]?.let { unflat(it, sx, sy) } },
-                    smooth.map { a -> fadeAt(a, i) })
+                    smooth68.map { a -> a[i]?.let { unflat(it, sx, sy) } }, smooth68.map { a -> fadeAt(a, i) })
                 val w = writer ?: Mp4Writer(out, res.width, res.height, fps, ctx, uri).also { writer = it }
                 w.write(res); res.recycle()
                 onProgress(p0 + (1 - p0) * (i + 1) / n)
@@ -349,5 +387,5 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
         Utils.matToBitmap(rgba, b); rgba.release(); return b
     }
 
-    override fun close() { still.close(); tracker?.close(); seg?.close(); aiSwap?.close() }
+    override fun close() { still.close(); tracker?.close(); seg?.close(); aiSwap?.close(); beardAi?.close(); finderAi?.close() }
 }

@@ -7,13 +7,14 @@ import java.net.URL
 
 private const val HF = "https://huggingface.co/facefusion/models-3.0.0/resolve/main/"
 
-/** Downloads the AI models into the app's storage the first time (about 790 MB); later runs use them offline. */
+/** Downloads the AI models into the app's storage the first time (about 1.1 GB); later runs use them offline. */
 fun ensureAi(ctx: Context, onProgress: (Float) -> Unit) {
     val dir = File(ctx.filesDir, "ai").apply { mkdirs() }
     File(dir, "emap.bin").let { f -> if (!f.exists()) ctx.assets.open("emap.bin").use { i -> f.outputStream().use { i.copyTo(it) } } }
-    val todo = AI_FILES.filter { !File(dir, it).exists() }
+    val urls = (AI_FILES + FIND_FILES).associateWith { HF + it } + (LAMA_FILE to "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx")
+    val todo = urls.keys.filter { !File(dir, it).exists() }
     todo.forEachIndexed { k, name ->
-        val c = URL(HF + name).openConnection() as HttpURLConnection
+        val c = URL(urls.getValue(name)).openConnection() as HttpURLConnection
         c.connectTimeout = 20_000; c.readTimeout = 60_000
         val total = c.contentLengthLong; val part = File(dir, "$name.part"); var got = 0L
         c.inputStream.use { i -> part.outputStream().use { o ->

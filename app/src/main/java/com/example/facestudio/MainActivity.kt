@@ -245,7 +245,7 @@ class Result(val message: String, val uri: Uri?, val video: Boolean)
 fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bitmap>, bg: Bitmap?, hue: Int?,
              onProgress: (Float) -> Unit): Result {
     val isVideo = ctx.contentResolver.getType(media)?.startsWith("video") == true
-    ensureAi(ctx) { f -> Job.status = "Downloading the AI models (about 790 MB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+    ensureAi(ctx) { f -> Job.status = "Downloading the AI models (about 1.1 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
     Job.status = null; onProgress(0f)
     Engine(ctx, video = isVideo).use { eng ->
         val sources = faces.mapValues { (k, b) -> eng.makeSource(b) ?: return Result("No face found in the photo for Person ${k + 1}", null, false) }

@@ -22,7 +22,7 @@ internal fun clip(r: Rect, m: Mat): Rect? {
 }
 
 /** Colour settings carried from frame to frame for one person, so the new head does not pump brighter and darker. */
-class Look { var color: DoubleArray? = null }
+class Look { var color: DoubleArray? = null; var beard: Boolean? = null; var beardPrev: Mat? = null }
 
 internal fun warpTri(src: Mat, dst: Mat, cover: Mat, s: List<Point>, d: List<Point>) {
     val r1 = clip(bounds(s), src) ?: return
