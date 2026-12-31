@@ -2,5 +2,4 @@
 -keep class com.google.mediapipe.** { *; }
 -keep class com.google.protobuf.** { *; }
 -keep class org.opencv.** { *; }
--keep class org.jcodec.** { *; }
 -dontwarn **

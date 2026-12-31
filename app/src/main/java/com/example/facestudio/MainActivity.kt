@@ -59,7 +59,10 @@ fun Studio() {
     var media by remember { mutableStateOf<Uri?>(null) }
     var mediaThumb by remember { mutableStateOf<Bitmap?>(null) }
     var isVideo by remember { mutableStateOf(false) }
-    var face by remember { mutableStateOf<Bitmap?>(null) }
+    var people by remember { mutableStateOf<List<Person>>(emptyList()) }
+    val faces = remember { mutableStateMapOf<Int, Bitmap>() }
+    var scanning by remember { mutableStateOf(false) }
+    var pickingFor by remember { mutableIntStateOf(-1) }
     var bg by remember { mutableStateOf<Bitmap?>(null) }
     var recolor by remember { mutableStateOf(false) }
     var hue by remember { mutableFloatStateOf(120f) }
@@ -74,9 +77,20 @@ fun Studio() {
             mediaThumb = runCatching {
                 if (isVideo) ctx.contentResolver.loadThumbnail(u, android.util.Size(256, 256), null) else loadBitmap(ctx, u)
             }.getOrNull()
+            people = emptyList(); faces.clear(); scanning = true
+            val video = isVideo
+            scope.launch(Dispatchers.Default) {
+                val found = runCatching {
+                    Engine(ctx).use { e -> if (video) e.scanVideo(ctx, u) else e.scan(e.shrink(loadBitmap(ctx, u), 1600)) }
+                }.getOrDefault(emptyList())
+                people = found.take(MAX_FACES); scanning = false
+            }
         }
     }
-    val pickFace = rememberLauncherForActivityResult(PickVisualMedia()) { it?.let { u -> face = loadBitmap(ctx, u) } }
+    val pickFace = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
+        val k = pickingFor
+        if (u != null && k >= 0) faces[k] = loadBitmap(ctx, u)
+    }
     val pickBg = rememberLauncherForActivityResult(PickVisualMedia()) { it?.let { u -> bg = loadBitmap(ctx, u) } }
     val img = PickVisualMediaRequest(PickVisualMedia.ImageOnly)
 
@@ -93,8 +107,39 @@ fun Studio() {
             else if (isVideo) "Video ready" else "Photo ready", media != null, mediaThumb, required = true) {
             pickMedia.launch(PickVisualMediaRequest(PickVisualMedia.ImageAndVideo))
         }
-        Step(2, "New face", if (face == null) "Optional · a clear, front-facing photo" else "Face set · tap to change",
-            face != null, face, onClear = { face = null }) { pickFace.launch(img) }
+        Panel {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Badge(2, faces.isNotEmpty())
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text("New faces", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text(when {
+                        media == null -> "Optional · pick a video or photo first"
+                        scanning -> "Finding people…"
+                        people.isEmpty() -> "No faces found"
+                        else -> "${people.size} ${if (people.size == 1) "person" else "people"} found · tap one to give them a new face"
+                    }, color = Muted, fontSize = 13.sp)
+                }
+                if (scanning) CircularProgressIndicator(Modifier.size(22.dp), color = Color(0xFFEC4899), strokeWidth = 2.5.dp)
+            }
+            people.forEachIndexed { k, p ->
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF231E31))
+                    .clickable { pickingFor = k; pickFace.launch(img) }.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Image(p.thumb.asImageBitmap(), null, Modifier.size(52.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                    Text("  →  ", color = Muted, fontSize = 18.sp)
+                    val f = faces[k]
+                    if (f != null) Image(f.asImageBitmap(), null, Modifier.size(52.dp).clip(CircleShape)
+                        .border(2.dp, Accent, CircleShape), contentScale = ContentScale.Crop)
+                    else Box(Modifier.size(52.dp).clip(CircleShape).background(Color(0xFF2A2438)), contentAlignment = Alignment.Center) {
+                        Text("+", color = Muted, fontSize = 22.sp)
+                    }
+                    Text("  Person ${k + 1}", color = Color.White, modifier = Modifier.weight(1f))
+                    if (f != null) Text("×", color = Muted, fontSize = 20.sp,
+                        modifier = Modifier.clip(CircleShape).clickable { faces.remove(k) }.padding(horizontal = 10.dp))
+                }
+            }
+        }
         Step(3, "New background", if (bg == null) "Optional · replaces everything behind you" else "Background set · tap to change",
             bg != null, bg, onClear = { bg = null }) { pickBg.launch(img) }
 
@@ -123,13 +168,13 @@ fun Studio() {
         }
 
         Spacer(Modifier.height(4.dp))
-        val ready = media != null && !busy
+        val ready = media != null && !busy && !scanning
         Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
             .background(if (ready) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
             .clickable(enabled = ready) {
                 busy = true; progress = 0f; status = "Working…"
                 scope.launch(Dispatchers.Default) {
-                    status = try { generate(ctx, media!!, face, bg, if (recolor) hue.toInt() else null) { progress = it } }
+                    status = try { generate(ctx, media!!, people, faces.toMap(), bg, if (recolor) hue.toInt() else null) { progress = it } }
                              catch (e: Exception) { "Error: ${e.message}" }
                     busy = false
                 }
@@ -186,21 +231,25 @@ private fun Step(n: Int, title: String, sub: String, done: Boolean, thumb: Bitma
     }
 }
 
-fun generate(ctx: Context, media: Uri, face: Bitmap?, bg: Bitmap?, hue: Int?, onProgress: (Float) -> Unit): String {
-    Engine(ctx).use { eng ->
-        if (face != null && !eng.setFace(face)) return "No face found in the character image"
-        val bgMat = bg?.let { eng.toRgb(it) }
-        val isVideo = ctx.contentResolver.getType(media)?.startsWith("video") == true
-        return if (isVideo) {
-            save(ctx, eng.processVideo(ctx, media, bgMat, hue, onProgress), true)
-            "Done! Saved to Movies/FaceStudio 🎉"
-        } else {
-            val out = eng.process(eng.shrink(loadBitmap(ctx, media), 1600), bgMat, hue)
-            val f = File(ctx.cacheDir, "faceStudio_${System.currentTimeMillis()}.png")
-            f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            save(ctx, f, false)
-            "Done! Saved to Pictures/FaceStudio 🎉"
-        }
+fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bitmap>, bg: Bitmap?, hue: Int?,
+             onProgress: (Float) -> Unit): String {
+    val isVideo = ctx.contentResolver.getType(media)?.startsWith("video") == true
+    Engine(ctx, video = isVideo).use { eng ->
+        val sources = faces.mapValues { (k, b) -> eng.makeSource(b) ?: return "No face found in the photo for Person ${k + 1}" }
+        try {
+            eng.startTracks(people, sources)
+            val bgMat = bg?.let { eng.toRgb(it) }
+            return if (isVideo) {
+                save(ctx, eng.processVideo(ctx, media, bgMat, hue, onProgress), true)
+                "Done! Saved to Movies/FaceStudio 🎉"
+            } else {
+                val out = eng.process(eng.shrink(loadBitmap(ctx, media), 1600), bgMat, hue)
+                val f = File(ctx.cacheDir, "faceStudio_${System.currentTimeMillis()}.png")
+                f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                save(ctx, f, false)
+                "Done! Saved to Pictures/FaceStudio 🎉"
+            }
+        } finally { sources.values.forEach { it.img.release() } }
     }
 }
 
