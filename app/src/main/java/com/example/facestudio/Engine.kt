@@ -144,14 +144,13 @@ class Engine(ctx: Context) : AutoCloseable {
         val count = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)!!.toInt()
         val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong()
         val fps = (count * 1000f / durMs).roundToInt().coerceIn(1, 60)
-        val n = min(count, fps * 5)
+        val n = min(count, fps * 120)
         val out = File(ctx.cacheDir, "faceStudio_${System.currentTimeMillis()}.mp4")
         val enc = AndroidSequenceEncoder.createSequenceEncoder(out, fps)
         for (i in 0 until n) {
             val f = mmr.getFrameAtIndex(i) ?: continue
             enc.encodeImage(process(shrink(f), bg, hue))
             onProgress((i + 1f) / n)
-        }
         enc.finish(); mmr.release()
         return out
     }
