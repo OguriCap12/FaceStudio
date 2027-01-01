@@ -235,7 +235,7 @@ fun Studio() {
             }.padding(8.dp))
         Spacer(Modifier.height(10.dp))
         Text("Edit a photo with words", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        Text("Pick a photo, say what to change. Square, 256 px. About 6–10 min per edit, runs in the background. First time downloads about 7.5 GB.",
+        Text("Pick a photo, say what to change. Up to 768 px, keeps your photo's shape. About 5–20 min per edit, runs in the background. First time downloads about 5.2 GB.",
             color = Muted, fontSize = 13.sp)
         Step(5, "Photo to edit", if (editPic == null) "Tap to pick a photo" else "Photo ready · tap to change",
             editPic != null, editThumb) { pickEdit.launch(img) }
@@ -399,12 +399,15 @@ fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bit
 
 /** Photo + prompt edit with FLUX.2 klein. Progress: download first, then the 4 steps (step counter from the status). */
 fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> Unit): Result {
-    val dir = ensureFlux(ctx) { f -> Job.status = "Downloading the photo editing AI (about 7.5 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+    val dir = ensureKlein(ctx) { f -> Job.status = "Downloading the photo editing AI (about 5.2 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
     onProgress(0f)
-    var n = 0
-    val log = StringBuilder("Face Studio 5.5 ${Build.MODEL} ${Build.SOC_MODEL}\n")
-    val out = try { fluxEdit(dir, loadBitmap(ctx, media), prompt, log) { Job.status = it; onProgress(minOf(.99f, ++n / 22f)) } }
-        finally { saveLog(ctx, log) }
+    val t0 = System.currentTimeMillis()
+    val ticker = Thread { // the engine reports no steps: show elapsed time
+        try { while (true) { val m = (System.currentTimeMillis() - t0) / 60000
+            Job.status = "Editing your photo… $m min (usually 5–20 min)"; onProgress(minOf(.95f, m / 20f)); Thread.sleep(15_000) } }
+        catch (_: InterruptedException) {}
+    }.apply { start() }
+    val out = try { kleinEdit(dir, loadBitmap(ctx, media), prompt) } finally { ticker.interrupt() }
     val f = File(ctx.cacheDir, "faceStudioEdit_${System.currentTimeMillis()}.png")
     f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
     return Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, f, false), false)
@@ -425,26 +428,6 @@ fun loadBitmap(ctx: Context, uri: Uri): Bitmap =
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { d, _, _ ->
         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }.copy(Bitmap.Config.ARGB_8888, false)
-
-/** Writes the edit's numbers to Download/FaceStudio_edit_log.txt so the user can send it. */
-fun saveLog(ctx: Context, log: StringBuilder) = runCatching {
-    val v = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, "FaceStudio_edit_log_${System.currentTimeMillis()}.txt")
-        put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-        put(MediaStore.MediaColumns.RELATIVE_PATH, "Download")
-    }
-    val u = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
-    ctx.contentResolver.openOutputStream(u)!!.use { it.write(log.toString().toByteArray()) }
-}
-
-/** Asks Android (and OnePlus battery saving) not to stop the overnight job. */
-fun keepAwake(ctx: Context) {
-    val pm = ctx.getSystemService(android.os.PowerManager::class.java)
-    if (!pm.isIgnoringBatteryOptimizations(ctx.packageName)) runCatching {
-        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:${ctx.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
-}
 
 /** Downloads the prompt helper once (about 1 GB), then expands [idea]. Call off the main thread. */
 fun improvePrompt(ctx: Context, idea: String, video: Boolean, onStatus: (String) -> Unit): String {

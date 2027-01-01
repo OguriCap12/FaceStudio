@@ -70,7 +70,7 @@ set(SD_GGML_SOURCE_DIR "${GGML_SOURCE_DIR}" CACHE PATH "" FORCE)
 add_subdirectory("${ANDROID_ROOT}/third_party/stable-diffusion.cpp" "${CMAKE_CURRENT_BINARY_DIR}/stable-diffusion.cpp")
 # Face Studio: no Hexagon NPU build (SD_LTXV_QNN off).
 
-add_library(llmhub_sdcpp SHARED sdcpp_jni.cpp imagegen_sdcpp_jni.cpp)
+add_library(llmhub_sdcpp SHARED sdcpp_jni.cpp imagegen_sdcpp_jni.cpp facestudio_edit_jni.cpp)
 target_include_directories(llmhub_sdcpp PRIVATE "${ANDROID_ROOT}/third_party/stable-diffusion.cpp/thirdparty" "${ANDROID_ROOT}/third_party/stable-diffusion.cpp/src")
 target_compile_options(llmhub_sdcpp PRIVATE -fvisibility=hidden)
 target_link_options(llmhub_sdcpp PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-Bsymbolic")
