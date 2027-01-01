@@ -15,6 +15,20 @@ private val LTX_FILES = listOf("ltxv-2b-0.9.8-distilled-q4_0.gguf", "t5xxl_fp16-
 /** The distilled model's own 8-step sigma grid ("allowed_inference_steps"), plus the final 0. */
 private val SIGMAS = floatArrayOf(1.0f, 0.9937f, 0.9875f, 0.9812f, 0.975f, 0.9094f, 0.725f, 0.4219f, 0f)
 const val VIDEO_FPS = 24
+// Overnight "best" mode: Wan 2.2 TI2V-5B Turbo (Apache-2.0), 4 steps, CFG 1. Pinned revisions.
+private val WAN_URLS = mapOf(
+    "wan2.2-ti2v-5b-turbo-q4_0.gguf" to "https://huggingface.co/hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF/resolve/9873ba175b4b204a81f4a43c9644e6c385ee4459/Wan2_2-TI2V-5B-Turbo-Q4_0.gguf",
+    "umt5-xxl-encoder-q4_k_m.gguf" to "https://huggingface.co/city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q4_K_M.gguf",
+    "wan2.2_vae.safetensors" to "https://huggingface.co/QuantStack/Wan2.2-TI2V-5B-GGUF/resolve/57437632ddd08bdcbd1508c866aa22e126ed51d2/VAE/Wan2.2_VAE.safetensors")
+
+fun ensureWan(ctx: Context, onProgress: (Float) -> Unit): File {
+    val dir = File(ctx.filesDir, "wan").apply { mkdirs() }
+    val todo = WAN_URLS.filterKeys { !File(dir, it).exists() }
+    if (todo.isNotEmpty() && dir.usableSpace < 8_500_000_000L)
+        error("Best-quality video needs about 8 GB free storage. Free up space and try again.")
+    download(dir, todo, onProgress)
+    return dir
+}
 
 fun ensureLtx(ctx: Context, onProgress: (Float) -> Unit): File {
     val dir = File(ctx.filesDir, "ltx").apply { mkdirs() }
@@ -26,15 +40,16 @@ fun ensureLtx(ctx: Context, onProgress: (Float) -> Unit): File {
 }
 
 /** Makes a [frames]-frame clip (8k+1: 25 = 1 s, 121 = 5 s) that starts on [photo] and does what [prompt] says. */
-fun ltxVideo(ctx: Context, dir: File, photo: Bitmap, src: Uri, prompt: String, frames: Int,
+fun ltxVideo(ctx: Context, dir: File, photo: Bitmap, src: Uri, prompt: String, frames: Int, best: Boolean,
              onStatus: (String, Float) -> Unit): File {
+    val files = if (best) WAN_URLS.keys.toList() else LTX_FILES
     SdCppNative.ensureLoaded()
     android.system.Os.setenv("GGML_OPENCL_KERNEL_CACHE_DIR", File(ctx.cacheDir, "ggml-cl-cache").absolutePath, false)
-    val (w, h) = if (photo.height > photo.width) 320 to 512 else 512 to 320
+    val (w, h) = (if (best) 960 to 544 else 512 to 320).let { (a, b) -> if (photo.height > photo.width) b to a else a to b }
     onStatus("Loading the video AI…", 0f)
     // T5 on the CPU (some mobile Vulkan drivers fail on its K-quant matmuls); transformer and VAE on the GPU.
     val gpu = SdCppNative.nativeListDevices().contains("Vulkan")
-    val h0 = SdCppNative.nativeCreate(File(dir, LTX_FILES[0]).path, File(dir, LTX_FILES[1]).path, File(dir, LTX_FILES[2]).path,
+    val h0 = SdCppNative.nativeCreate(File(dir, files[0]).path, File(dir, files[1]).path, File(dir, files[2]).path,
         if (gpu) "te=CPU,diffusion=Vulkan0,vae=Vulkan0" else "CPU", AI_THREADS, !gpu, "")
     if (h0 == 0L) error(SdCppNative.nativeLastError().ifBlank { "Could not load the video AI" })
     try {
@@ -42,7 +57,7 @@ fun ltxVideo(ctx: Context, dir: File, photo: Bitmap, src: Uri, prompt: String, f
         fun min() = (System.currentTimeMillis() - t0) / 60000
         val init = fit(photo, w, h)
         val out = SdCppNative.nativeGenerate(h0, prompt, "worst quality, inconsistent motion, blurry, jittery, distorted",
-            w, h, frames, VIDEO_FPS, SIGMAS.size - 1, 1f, (0..Int.MAX_VALUE).random().toLong(), SIGMAS,
+            w, h, frames, VIDEO_FPS, if (best) 4 else SIGMAS.size - 1, 1f, (0..Int.MAX_VALUE).random().toLong(), if (best) null else SIGMAS,
             rgb(init), w, h, 1f, null, null, null,
             object : SdCppNative.Callback {
                 override fun onProgress(step: Int, steps: Int) =

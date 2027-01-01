@@ -125,6 +125,7 @@ fun Studio() {
     var vidThumb by remember { mutableStateOf<Bitmap?>(null) }
     var vidPrompt by remember { mutableStateOf("") }
     var vidFrames by remember { mutableIntStateOf(25) }
+    var vidBest by remember { mutableStateOf(false) }
     val pickVid = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
         if (u != null) { vidPic = u; vidThumb = runCatching { loadBitmap(ctx, u) }.getOrNull(); Job.status = null }
     }
@@ -269,12 +270,24 @@ fun Studio() {
                 }
             }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(false to "⚡ Fast", true to "🌙 Best (overnight)").forEach { (b, label) ->
+                Box(Modifier.clip(RoundedCornerShape(12.dp))
+                    .background(if (vidBest == b) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
+                    .clickable { vidBest = b }.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                    Text(label, color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (vidBest) Text("Best: Wan 2.2 (5B), 960×544, follows prompts much better. Can take hours. Plug in the charger, close other apps, screen can be off, but keep the phone switched ON. First time downloads about 8 GB.",
+            color = Muted, fontSize = 13.sp)
         val canVid = vidPic != null && vidPrompt.isNotBlank() && !busy && !scanning
         Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
             .background(if (canVid) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
             .clickable(enabled = canVid) {
                 if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
-                Job.media = vidPic; Job.editPrompt = vidPrompt.trim(); Job.videoFrames = vidFrames
+                Job.media = vidPic; Job.editPrompt = vidPrompt.trim(); Job.videoFrames = vidFrames; Job.bestVideo = vidBest
+                if (vidBest) keepAwake(ctx)
                 Job.busy = true; Job.progress = 0f; Job.status = "Starting…"
                 RenderService.start(ctx)
             }, contentAlignment = Alignment.Center) {
@@ -362,7 +375,7 @@ fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> U
     val dir = ensureFlux(ctx) { f -> Job.status = "Downloading the photo editing AI (about 7.5 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
     onProgress(0f)
     var n = 0
-    val log = StringBuilder("Face Studio 5.3 ${Build.MODEL} ${Build.SOC_MODEL}\n")
+    val log = StringBuilder("Face Studio 5.4 ${Build.MODEL} ${Build.SOC_MODEL}\n")
     val out = try { fluxEdit(dir, loadBitmap(ctx, media), prompt, log) { Job.status = it; onProgress(minOf(.99f, ++n / 22f)) } }
         finally { saveLog(ctx, log) }
     val f = File(ctx.cacheDir, "faceStudioEdit_${System.currentTimeMillis()}.png")
@@ -374,8 +387,10 @@ fun editPhotoAny(ctx: Context, media: Uri, prompt: String, frames: Int, onProgre
 
 /** Photo + prompt -> video with LTX-Video on the GPU. */
 fun photoToVideo(ctx: Context, media: Uri, prompt: String, frames: Int, onProgress: (Float) -> Unit): Result {
-    val dir = ensureLtx(ctx) { f -> Job.status = "Downloading the video AI (about 6.7 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
-    val f = ltxVideo(ctx, dir, loadBitmap(ctx, media), media, prompt, frames) { s, p -> Job.status = s; onProgress(p) }
+    val best = Job.bestVideo
+    val dir = if (best) ensureWan(ctx) { f -> Job.status = "Downloading the best-quality video AI (about 8 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+        else ensureLtx(ctx) { f -> Job.status = "Downloading the video AI (about 6.7 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+    val f = ltxVideo(ctx, dir, loadBitmap(ctx, media), media, prompt, frames, best) { s, p -> Job.status = s; onProgress(p) }
     return Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, f, true), true)
 }
 
@@ -393,6 +408,15 @@ fun saveLog(ctx: Context, log: StringBuilder) = runCatching {
     }
     val u = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
     ctx.contentResolver.openOutputStream(u)!!.use { it.write(log.toString().toByteArray()) }
+}
+
+/** Asks Android (and OnePlus battery saving) not to stop the overnight job. */
+fun keepAwake(ctx: Context) {
+    val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+    if (!pm.isIgnoringBatteryOptimizations(ctx.packageName)) runCatching {
+        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${ctx.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
 }
 
 /** Opens the finished file in the phone's Photos/Gallery app. */

@@ -28,6 +28,7 @@ object Job {
     @Volatile var bench = false // run the speed test instead of a render
     @Volatile var editPrompt: String? = null // set: edit Job.media with this prompt (FLUX) instead of a render
     @Volatile var last: Pair<Uri, Boolean>? = null // the newest saved result, for the "Open" button
+    @Volatile var bestVideo = false // overnight Wan 2.2 instead of LTX
     @Volatile var videoFrames = 0 // with editPrompt: make a video of this many frames (LTX-Video) instead
 }
 
@@ -43,7 +44,7 @@ class RenderService : Service() {
                    else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         startForeground(ID, note(0), type)
         val wake = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "facestudio:render").apply { acquire(3 * 60 * 60 * 1000L) }
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "facestudio:render").apply { acquire(12 * 60 * 60 * 1000L) }
         Thread {
             if (Job.bench) { // speed test in the foreground service too, so switching apps does not stop it
                 runCatching { speedTest(this) { Job.status = it } }.onFailure { Job.status = "Error in speed test: ${it.message ?: it.javaClass.simpleName}" }
@@ -75,6 +76,14 @@ class RenderService : Service() {
             stopSelf()
         }.start()
         return START_NOT_STICKY
+    }
+
+    // Android 15 stops media-processing jobs after 6 hours a day; end cleanly instead of crashing.
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Job.status = "Error: Android stopped the job after 6 hours. Try 2 s, or Fast mode."
+        Job.busy = false
+        stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+        android.os.Process.killProcess(android.os.Process.myPid()) // the native job cannot be interrupted midway
     }
 
     private fun open(): PendingIntent = PendingIntent.getActivity(this, 0,
