@@ -45,7 +45,25 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         OpenCVLoader.initLocal()
         enableEdgeToEdge()
+        lastExit()?.let { Job.status = it }
         setContent { MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Bg)) { Studio() } }
+    }
+    /** Why the app closed last time, if it crashed or was killed for memory (shown once), so the user can send it. */
+    private fun lastExit(): String? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        val e = (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager)
+            .getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull() ?: return null
+        val prefs = getSharedPreferences("exit", MODE_PRIVATE)
+        if (e.timestamp <= prefs.getLong("seen", 0)) return null
+        prefs.edit().putLong("seen", e.timestamp).apply()
+        val why = when (e.reason) {
+            android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
+            android.app.ApplicationExitInfo.REASON_CRASH -> "crash"
+            android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "out of memory"
+            android.app.ApplicationExitInfo.REASON_SIGNALED -> "killed (signal ${e.status}, often out of memory)"
+            else -> return null
+        }
+        return "Last time the app closed: $why. ${e.description ?: ""} (screenshot this for Claude)"
     }
     override fun onResume() { super.onResume(); Job.visible = true }
     override fun onPause() { Job.visible = false; super.onPause() }

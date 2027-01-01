@@ -1,5 +1,5 @@
 // Edit-only port of Flux2KleinGenerator from google-ai-edge litert-samples (Apache-2.0).
-// FLUX.2 [klein] 4B (Apache-2.0): 4 steps, no CFG, int8 graphs on the LiteRT GPU, one graph resident at a time.
+// FLUX.2 [klein] 4B (Apache-2.0): 4 steps, no CFG, int8 graphs on the LiteRT CPU, one graph resident at a time.
 package com.example.facestudio
 
 import android.content.Context
@@ -30,7 +30,7 @@ fun ensureFlux(ctx: Context, onProgress: (Float) -> Unit): File {
     return dir
 }
 
-/** Edits [photo] (center-squared to 256 px) as [prompt] says. About 6-10 minutes on a phone GPU. */
+/** Edits [photo] (center-squared to 256 px) as [prompt] says. Minutes on a phone CPU. */
 fun fluxEdit(dir: File, photo: Bitmap, prompt: String, onStatus: (String) -> Unit): Bitmap {
     fun f(n: String) = ByteBuffer.wrap(File(dir, "$n.bin").readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().let { b -> FloatArray(b.remaining()).also { b.get(it) } }
     fun i(n: String) = ByteBuffer.wrap(File(dir, "$n.bin").readBytes()).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().let { b -> IntArray(b.remaining()).also { b.get(it) } }

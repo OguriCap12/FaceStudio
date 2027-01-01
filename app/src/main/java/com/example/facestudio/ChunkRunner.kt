@@ -47,9 +47,8 @@ object ChunkRunner {
     dir: File,
     inputs: List<FloatArray>,
   ): List<FloatArray> {
-    val options = CompiledModel.Options(Accelerator.GPU)
-    options.gpuOptions =
-      CompiledModel.GpuOptions(precision = CompiledModel.GpuOptions.Precision.FP32)
+    // Face Studio: CPU. The GPU path closed the app on a Dimensity 8350 (Mali) phone; a whole edit took 57 s on a host CPU.
+    val options = CompiledModel.Options(Accelerator.CPU)
     val model = CompiledModel.create(File(dir, name).absolutePath, options, env)
     val inputBuffers = model.createInputBuffers()
     val outputBuffers = model.createOutputBuffers()
