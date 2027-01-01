@@ -120,6 +120,11 @@ fun Studio() {
     val img = PickVisualMediaRequest(PickVisualMedia.ImageOnly)
     var editPic by remember { mutableStateOf<Uri?>(null) }
     var editThumb by remember { mutableStateOf<Bitmap?>(null) }
+    var editSquare by remember { mutableStateOf<Bitmap?>(null) } // 512x512 crop the fast editor and brush use
+    var editMask by remember { mutableStateOf(blankMask()) }
+    var editFast by remember { mutableStateOf(true) }
+    var editStrength by remember { mutableFloatStateOf(0.7f) }
+    var editSteps by remember { mutableIntStateOf(20) }
     var prompt by remember { mutableStateOf("") }
     var vidPic by remember { mutableStateOf<Uri?>(null) }
     var vidThumb by remember { mutableStateOf<Bitmap?>(null) }
@@ -132,7 +137,8 @@ fun Studio() {
         if (u != null) { vidPic = u; vidThumb = runCatching { loadBitmap(ctx, u) }.getOrNull(); Job.status = null }
     }
     val pickEdit = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
-        if (u != null) { editPic = u; editThumb = runCatching { loadBitmap(ctx, u) }.getOrNull(); Job.status = null }
+        if (u != null) { editPic = u; editThumb = runCatching { loadBitmap(ctx, u) }.getOrNull(); Job.status = null
+            editSquare = editThumb?.let { square512(it) }; editMask = blankMask() }
     }
 
     Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding().navigationBarsPadding()
@@ -235,11 +241,30 @@ fun Studio() {
             }.padding(8.dp))
         Spacer(Modifier.height(10.dp))
         Text("Edit a photo with words", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        Text("Pick a photo, say what to change. Up to 768 px, keeps your photo's shape. About 5–20 min per edit, runs in the background. First time downloads about 5.2 GB.",
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(true to "⚡ Fast", false to "🐢 Best").forEach { (f, label) ->
+                Box(Modifier.clip(RoundedCornerShape(12.dp))
+                    .background(if (editFast == f) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
+                    .clickable { editFast = f }.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                    Text(label, color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        Text(if (editFast) "Fast: Stable Diffusion 1.5, square 512×512, about 1–3 min (not measured yet). Paint over the part to change, or leave it blank to change the whole photo. First time downloads about 1.8 GB."
+             else "Best: FLUX.2 klein, up to 768 px, keeps your photo's shape, follows prompts much better. About 5–20 min. First time downloads about 5.2 GB.",
             color = Muted, fontSize = 13.sp)
         Step(5, "Photo to edit", if (editPic == null) "Tap to pick a photo" else "Photo ready · tap to change",
             editPic != null, editThumb) { pickEdit.launch(img) }
-        OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(), placeholder = { Text("e.g. make her stand up, sunny day") },
+        if (editFast) editSquare?.let { sq ->
+            MaskBrush(sq, editMask)
+            Box(Modifier.clip(RoundedCornerShape(12.dp)).background(CardBg).clickable { editMask = blankMask() }
+                .padding(horizontal = 16.dp, vertical = 10.dp)) { Text("🧽  Clear brush", color = Color.White) }
+            Text("Strength ${"%.1f".format(editStrength)} (low = small change, high = big change)", color = Muted, fontSize = 13.sp)
+            Slider(editStrength, { editStrength = (it * 10).toInt() / 10f }, valueRange = 0.1f..1f)
+            Text("Steps $editSteps (more = cleaner, slower)", color = Muted, fontSize = 13.sp)
+            Slider(editSteps.toFloat(), { editSteps = it.toInt() }, valueRange = 10f..30f, steps = 19)
+        }
+        OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(), placeholder = { Text(if (editFast) "e.g. a bright red t-shirt" else "e.g. make her stand up, sunny day") },
             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White,
                 focusedBorderColor = Color(0xFFEC4899), unfocusedBorderColor = Color(0xFF2A2438)))
         Box(Modifier.clip(RoundedCornerShape(12.dp)).background(CardBg)
@@ -260,6 +285,7 @@ fun Studio() {
             .clickable(enabled = canEdit) {
                 if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
                 Job.media = editPic; Job.editPrompt = prompt.trim()
+                Job.fastEdit = if (editFast) FastEdit(editStrength, editSteps, editMask.takeUnless { maskIsEmpty(it) }?.copy(Bitmap.Config.ARGB_8888, false)) else null
                 Job.busy = true; Job.progress = 0f; Job.status = "Starting…"
                 RenderService.start(ctx)
             }, contentAlignment = Alignment.Center) {
@@ -399,6 +425,7 @@ fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bit
 
 /** Photo + prompt edit with FLUX.2 klein. Progress: download first, then the 4 steps (step counter from the status). */
 fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> Unit): Result {
+    Job.fastEdit?.let { fe -> return fastEditPhoto(ctx, media, prompt, fe, onProgress) }
     val dir = ensureKlein(ctx) { f -> Job.status = "Downloading the photo editing AI (about 5.2 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
     onProgress(0f)
     val t0 = System.currentTimeMillis()
@@ -408,6 +435,21 @@ fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> U
         catch (_: InterruptedException) {}
     }.apply { start() }
     val out = try { kleinEdit(dir, loadBitmap(ctx, media), prompt) } finally { ticker.interrupt() }
+    val f = File(ctx.cacheDir, "faceStudioEdit_${System.currentTimeMillis()}.png")
+    f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    return Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, f, false), false)
+}
+
+/** The fast editor: SD 1.5 img2img / inpainting at 512x512. */
+fun fastEditPhoto(ctx: Context, media: Uri, prompt: String, fe: FastEdit, onProgress: (Float) -> Unit): Result {
+    val dir = ensureSd15(ctx) { f -> Job.status = "Downloading the fast editor (about 1.8 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+    val t0 = System.currentTimeMillis()
+    val ticker = Thread {
+        try { while (true) { val s = (System.currentTimeMillis() - t0) / 1000
+            Job.status = "Editing your photo (fast)… ${s / 60} min ${s % 60} s"; onProgress(minOf(.95f, s / 180f)); Thread.sleep(5_000) } }
+        catch (_: InterruptedException) {}
+    }.apply { start() }
+    val out = try { sd15Edit(dir, loadBitmap(ctx, media), fe.mask, prompt, fe.strength, fe.steps) } finally { ticker.interrupt() }
     val f = File(ctx.cacheDir, "faceStudioEdit_${System.currentTimeMillis()}.png")
     f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
     return Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, f, false), false)

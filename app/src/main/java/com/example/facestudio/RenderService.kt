@@ -28,6 +28,7 @@ object Job {
     @Volatile var bench = false // run the speed test instead of a render
     @Volatile var editPrompt: String? = null // set: edit Job.media with this prompt (FLUX) instead of a render
     @Volatile var last: Pair<Uri, Boolean>? = null // the newest saved result, for the "Open" button
+    @Volatile var fastEdit: FastEdit? = null // set: photo edit with SD 1.5 instead of FLUX
     @Volatile var bestVideo = false // overnight Wan 2.2 instead of LTX
     @Volatile var videoFrames = 0 // with editPrompt: make a video of this many frames (LTX-Video) instead
 }
@@ -69,7 +70,7 @@ class RenderService : Service() {
                 }
             } catch (e: Throwable) { Result("Error: ${e.message ?: e.javaClass.simpleName}", null, false) }
             r.uri?.let { Job.last = it to r.video }
-            Job.status = r.message; Job.busy = false; Job.editPrompt = null; Job.videoFrames = 0
+            Job.status = r.message; Job.busy = false; Job.editPrompt = null; Job.videoFrames = 0; Job.fastEdit = null
             if (wake.isHeld) wake.release()
             stopForeground(STOP_FOREGROUND_REMOVE)
             if (r.uri != null && Job.visible) openInGallery(this, r.uri, r.video) else done(r)
@@ -113,3 +114,5 @@ class RenderService : Service() {
         fun start(ctx: Context) = ctx.startForegroundService(Intent(ctx, RenderService::class.java))
     }
 }
+
+class FastEdit(val strength: Float, val steps: Int, val mask: android.graphics.Bitmap?)

@@ -1,5 +1,6 @@
-// Face Studio: photo edit with FLUX.2 [klein] 4B (GGUF) through stable-diffusion.cpp, one call per edit.
-// The photo goes in as a reference image (in-context edit), not as img2img noise.
+// Face Studio: photo edit through stable-diffusion.cpp, one call per edit (models loaded and freed each time).
+// FLUX.2 [klein]: the photo goes in as a reference image (in-context edit).
+// SD 1.5: the photo goes in as img2img start (strength), with an optional white-on-black mask for inpainting.
 #include <jni.h>
 #include <string>
 #include <vector>
@@ -18,23 +19,32 @@ std::string g_error;
 
 // Returns RGB bytes of the edited image (same width and height as the photo), or null; see lastError.
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_example_facestudio_KleinNative_edit(JNIEnv* env, jobject, jstring diffusion, jstring llm, jstring vae,
-                                             jstring backend, jint threads, jstring prompt, jbyteArray rgb,
-                                             jint width, jint height, jint steps, jlong seed) {
+Java_com_example_facestudio_KleinNative_edit(JNIEnv* env, jobject, jstring model, jstring diffusion, jstring llm, jstring vae,
+                                             jstring backend, jint threads, jstring prompt, jstring negative,
+                                             jbyteArray rgb, jbyteArray mask, jboolean as_reference,
+                                             jint width, jint height, jint steps, jfloat cfg, jfloat strength, jlong seed) {
     g_error.clear();
-    std::string d = str(env, diffusion), l = str(env, llm), v = str(env, vae), b = str(env, backend), p = str(env, prompt);
+    std::string m = str(env, model), d = str(env, diffusion), l = str(env, llm), v = str(env, vae), b = str(env, backend),
+                p = str(env, prompt), n = str(env, negative);
     if (width % 64 || height % 64 || env->GetArrayLength(rgb) != width * height * 3) {
         g_error = "photo size must be a multiple of 64 and RGB";
         return nullptr;
     }
     std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 3);
     env->GetByteArrayRegion(rgb, 0, static_cast<jsize>(pixels.size()), reinterpret_cast<jbyte*>(pixels.data()));
+    std::vector<uint8_t> mask_px;
+    if (mask) {
+        if (env->GetArrayLength(mask) != width * height) { g_error = "mask size must match the photo"; return nullptr; }
+        mask_px.resize(static_cast<size_t>(width) * height);
+        env->GetByteArrayRegion(mask, 0, static_cast<jsize>(mask_px.size()), reinterpret_cast<jbyte*>(mask_px.data()));
+    }
 
     sd_ctx_params_t cp;
     sd_ctx_params_init(&cp);
-    cp.diffusion_model_path = d.c_str();
-    cp.llm_path             = l.c_str();
-    cp.vae_path             = v.c_str();
+    cp.model_path           = m.empty() ? nullptr : m.c_str();
+    cp.diffusion_model_path = d.empty() ? nullptr : d.c_str();
+    cp.llm_path             = l.empty() ? nullptr : l.c_str();
+    cp.vae_path             = v.empty() ? nullptr : v.c_str();
     cp.n_threads            = threads;
     cp.enable_mmap          = true;
     cp.auto_fit             = true;
@@ -47,16 +57,22 @@ Java_com_example_facestudio_KleinNative_edit(JNIEnv* env, jobject, jstring diffu
     sd_img_gen_params_t gp;
     sd_img_gen_params_init(&gp);
     gp.prompt                            = p.c_str();
-    gp.negative_prompt                   = "";
-    gp.ref_images                        = &ref;
-    gp.ref_images_count                  = 1;
+    gp.negative_prompt                   = n.c_str();
+    if (as_reference) {
+        gp.ref_images       = &ref;
+        gp.ref_images_count = 1;
+    } else {
+        gp.init_image = ref;
+        gp.strength   = strength;
+        if (!mask_px.empty()) gp.mask_image = {static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1, mask_px.data()};
+    }
     gp.width                             = width;
     gp.height                            = height;
     gp.seed                              = seed;
     gp.batch_count                       = 1;
     gp.sample_params.sample_steps        = steps;
     gp.sample_params.sample_method       = EULER_SAMPLE_METHOD;
-    gp.sample_params.guidance.txt_cfg    = 1.0f;  // klein is distilled: no CFG
+    gp.sample_params.guidance.txt_cfg    = cfg;   // 1 for distilled klein, ~7 for SD 1.5
     gp.vae_tiling_params.enabled         = true;  // bounds VAE memory on 8 GB phones
 
     sd_image_t* out = nullptr;
