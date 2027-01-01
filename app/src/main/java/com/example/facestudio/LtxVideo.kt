@@ -1,4 +1,4 @@
-// Photo + prompt -> video with LTX-Video 2B 0.9.8 distilled (LTXV Open Weights License), on the GPU (Vulkan)
+// Photo + prompt -> video with LTX-Video 2B 0.9.8 distilled (LTXV Open Weights License), on the CPU
 // through stable-diffusion.cpp as built by LLM Hub (PolyForm Noncommercial). Follows LLM Hub's SdCppLtxVideoRuntime.
 package com.example.facestudio
 
@@ -15,6 +15,17 @@ private val LTX_FILES = listOf("ltxv-2b-0.9.8-distilled-q4_0.gguf", "t5xxl_fp16-
 /** The distilled model's own 8-step sigma grid ("allowed_inference_steps"), plus the final 0. */
 private val SIGMAS = floatArrayOf(1.0f, 0.9937f, 0.9875f, 0.9812f, 0.975f, 0.9094f, 0.725f, 0.4219f, 0f)
 const val VIDEO_FPS = 24
+
+fun ensureLtx(ctx: Context, onProgress: (Float) -> Unit): File {
+    File(ctx.filesDir, "wan").deleteRecursively() // the removed Wan mode's 8 GB, if it was downloaded
+    val dir = File(ctx.filesDir, "ltx").apply { mkdirs() }
+    val todo = LTX_FILES.filter { !File(dir, it).exists() }
+    if (todo.isNotEmpty() && dir.usableSpace < 7_500_000_000L)
+        error("Photo to video needs about 7 GB free storage. Free up space and try again.")
+    download(dir, todo.associateWith { LTX_HF + it }, onProgress)
+    return dir
+}
+
 /** Makes a [frames]-frame clip (8k+1: 25 = 1 s, 121 = 5 s) that starts on [photo] and does what [prompt] says. */
 fun ltxVideo(ctx: Context, dir: File, photo: Bitmap, src: Uri, prompt: String, frames: Int,
              onStatus: (String, Float) -> Unit): File {
