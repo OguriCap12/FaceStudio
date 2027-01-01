@@ -27,6 +27,7 @@ object Job {
     @Volatile var visible = false
     @Volatile var bench = false // run the speed test instead of a render
     @Volatile var editPrompt: String? = null // set: edit Job.media with this prompt (FLUX) instead of a render
+    @Volatile var videoFrames = 0 // with editPrompt: make a video of this many frames (LTX-Video) instead
 }
 
 /** Renders as a foreground service, so it keeps going while you use other apps or turn the screen off. */
@@ -55,7 +56,7 @@ class RenderService : Service() {
             }
             var last = -1
             val r = try {
-                Job.editPrompt?.let { prompt -> editPhoto(this, Job.media!!, prompt) { p ->
+                Job.editPrompt?.let { prompt -> (if (Job.videoFrames > 0) ::photoToVideo else ::editPhotoAny)(this, Job.media!!, prompt, Job.videoFrames) { p ->
                     Job.progress = p
                     val pc = (p * 100).toInt()
                     if (pc != last) { last = pc; nm.notify(ID, note(pc)) }
@@ -65,7 +66,7 @@ class RenderService : Service() {
                     if (pc != last) { last = pc; nm.notify(ID, note(pc)) }
                 }
             } catch (e: Throwable) { Result("Error: ${e.message ?: e.javaClass.simpleName}", null, false) }
-            Job.status = r.message; Job.busy = false; Job.editPrompt = null
+            Job.status = r.message; Job.busy = false; Job.editPrompt = null; Job.videoFrames = 0
             if (wake.isHeld) wake.release()
             stopForeground(STOP_FOREGROUND_REMOVE)
             if (r.uri != null && Job.visible) openInGallery(this, r.uri, r.video) else done(r)

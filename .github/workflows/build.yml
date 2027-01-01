@@ -17,6 +17,8 @@ jobs:
           mkdir -p app/src/main/assets
           curl -L -o app/src/main/assets/face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
           curl -L -o app/src/main/assets/selfie_multiclass_256x256.tflite https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite
+      - name: NDK and CMake for the video engine
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.13113456" "cmake;3.31.6" > /dev/null
       - name: Build
         run: gradle testReleaseUnitTest assembleRelease
       - uses: actions/upload-artifact@v4

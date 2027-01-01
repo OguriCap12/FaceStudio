@@ -8,3 +8,5 @@
 -keep class com.google.common.** { *; }
 -keep class ai.onnxruntime.** { *; }
 -keep class com.google.ai.edge.litert.** { *; }
+# Video engine: native code calls these by name.
+-keep class com.llmhub.llmhub.videogen.** { *; }

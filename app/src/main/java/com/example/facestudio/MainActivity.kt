@@ -103,6 +103,13 @@ fun Studio() {
     var editPic by remember { mutableStateOf<Uri?>(null) }
     var editThumb by remember { mutableStateOf<Bitmap?>(null) }
     var prompt by remember { mutableStateOf("") }
+    var vidPic by remember { mutableStateOf<Uri?>(null) }
+    var vidThumb by remember { mutableStateOf<Bitmap?>(null) }
+    var vidPrompt by remember { mutableStateOf("") }
+    var vidFrames by remember { mutableIntStateOf(25) }
+    val pickVid = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
+        if (u != null) { vidPic = u; vidThumb = runCatching { loadBitmap(ctx, u) }.getOrNull(); Job.status = null }
+    }
     val pickEdit = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
         if (u != null) { editPic = u; editThumb = runCatching { loadBitmap(ctx, u) }.getOrNull(); Job.status = null }
     }
@@ -225,6 +232,36 @@ fun Studio() {
             }, contentAlignment = Alignment.Center) {
             Text("🪄  Edit photo", color = if (canEdit) Color.White else Muted, fontWeight = FontWeight.Bold, fontSize = 17.sp)
         }
+        Spacer(Modifier.height(10.dp))
+        Text("Photo to video", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        Text("Pick a photo, write what should happen. 512×320, 24 fps. Runs on your phone's GPU in the background; try 1 s first to see your speed. First time downloads about 6.7 GB.",
+            color = Muted, fontSize = 13.sp)
+        Step(6, "Start photo", if (vidPic == null) "Tap to pick a photo" else "Photo ready · tap to change",
+            vidPic != null, vidThumb) { pickVid.launch(img) }
+        OutlinedTextField(vidPrompt, { vidPrompt = it }, Modifier.fillMaxWidth().heightIn(min = 110.dp),
+            placeholder = { Text("Describe the action, camera and light, e.g. The girl stands up from the bench and runs along the path, camera follows her, sunny afternoon") },
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                focusedBorderColor = Color(0xFFEC4899), unfocusedBorderColor = Color(0xFF2A2438)))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(25 to "1 s", 49 to "2 s", 121 to "5 s").forEach { (n, label) ->
+                Box(Modifier.clip(RoundedCornerShape(12.dp))
+                    .background(if (vidFrames == n) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
+                    .clickable { vidFrames = n }.padding(horizontal = 18.dp, vertical = 10.dp)) {
+                    Text(label, color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        val canVid = vidPic != null && vidPrompt.isNotBlank() && !busy && !scanning
+        Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
+            .background(if (canVid) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
+            .clickable(enabled = canVid) {
+                if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                Job.media = vidPic; Job.editPrompt = vidPrompt.trim(); Job.videoFrames = vidFrames
+                Job.busy = true; Job.progress = 0f; Job.status = "Starting…"
+                RenderService.start(ctx)
+            }, contentAlignment = Alignment.Center) {
+            Text("🎬  Make video", color = if (canVid) Color.White else Muted, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        }
         status?.takeIf { !busy && !scanning }?.let { s ->
             val err = s.startsWith("Error") || s.startsWith("No face")
             Text(s, color = if (err) Color(0xFFFF8A8A) else Color(0xFF7CE3A1), fontSize = 14.sp,
@@ -305,6 +342,15 @@ fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> U
     val f = File(ctx.cacheDir, "faceStudioEdit_${System.currentTimeMillis()}.png")
     f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
     return Result("Done! Saved to Pictures/FaceStudio 🎉", save(ctx, f, false), false)
+}
+
+fun editPhotoAny(ctx: Context, media: Uri, prompt: String, frames: Int, onProgress: (Float) -> Unit) = editPhoto(ctx, media, prompt, onProgress)
+
+/** Photo + prompt -> video with LTX-Video on the GPU. */
+fun photoToVideo(ctx: Context, media: Uri, prompt: String, frames: Int, onProgress: (Float) -> Unit): Result {
+    val dir = ensureLtx(ctx) { f -> Job.status = "Downloading the video AI (about 6.7 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+    val f = ltxVideo(ctx, dir, loadBitmap(ctx, media), media, prompt, frames) { s, p -> Job.status = s; onProgress(p) }
+    return Result("Done! Saved to Movies/FaceStudio 🎉", save(ctx, f, true), true)
 }
 
 fun loadBitmap(ctx: Context, uri: Uri): Bitmap =
