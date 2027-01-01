@@ -429,6 +429,15 @@ fun loadBitmap(ctx: Context, uri: Uri): Bitmap =
         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }.copy(Bitmap.Config.ARGB_8888, false)
 
+/** Asks Android (and OnePlus battery saving) not to stop the overnight job. */
+fun keepAwake(ctx: Context) {
+    val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+    if (!pm.isIgnoringBatteryOptimizations(ctx.packageName)) runCatching {
+        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${ctx.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
 /** Downloads the prompt helper once (about 1 GB), then expands [idea]. Call off the main thread. */
 fun improvePrompt(ctx: Context, idea: String, video: Boolean, onStatus: (String) -> Unit): String {
     val dir = File(ctx.filesDir, "helper").apply { mkdirs() }
