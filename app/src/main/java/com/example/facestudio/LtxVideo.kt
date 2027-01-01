@@ -60,7 +60,7 @@ fun ltxVideo(ctx: Context, dir: File, photo: Bitmap, src: Uri, prompt: String, f
             rgb(init), w, h, 1f, null, null, null,
             object : SdCppNative.Callback {
                 override fun onProgress(step: Int, steps: Int) =
-                    onStatus("Making the video: step $step/$steps (${min()} min${if (gpu) "" else ""})", .05f + .85f * step / steps)
+                    onStatus("Making the video: step $step/$steps (${min()} min)", .05f + .85f * step / steps)
                 override fun onStage(stage: Int) = when (stage) {
                     SdCppNative.STAGE_ENCODING_PROMPT -> onStatus("Reading your prompt…", .03f)
                     SdCppNative.STAGE_DECODING -> onStatus("Turning it into frames… (${min()} min)", .92f)
