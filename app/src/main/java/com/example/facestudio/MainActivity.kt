@@ -126,6 +126,8 @@ fun Studio() {
     var vidPrompt by remember { mutableStateOf("") }
     var vidFrames by remember { mutableIntStateOf(25) }
     var vidBest by remember { mutableStateOf(false) }
+    var helping by remember { mutableStateOf<String?>(null) } // prompt helper status, null when idle
+    val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val pickVid = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
         if (u != null) { vidPic = u; vidThumb = runCatching { loadBitmap(ctx, u) }.getOrNull(); Job.status = null }
     }
@@ -240,6 +242,18 @@ fun Studio() {
         OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(), placeholder = { Text("e.g. make her stand up, sunny day") },
             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White,
                 focusedBorderColor = Color(0xFFEC4899), unfocusedBorderColor = Color(0xFF2A2438)))
+        Box(Modifier.clip(RoundedCornerShape(12.dp)).background(CardBg)
+            .clickable(enabled = prompt.isNotBlank() && helping?.startsWith("Error") != false && !busy) {
+                helping = "Starting…"
+                val idea = prompt
+                Thread {
+                    val r = runCatching { improvePrompt(ctx, idea, false) { helping = it } }
+                    main.post { r.onSuccess { if (it.isNotBlank()) prompt = it }
+                        helping = r.exceptionOrNull()?.let { "Error: ${it.message ?: it.javaClass.simpleName}" } }
+                }.start()
+            }.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text("✨  Improve my prompt", color = Color.White, fontWeight = FontWeight.SemiBold)
+        }
         val canEdit = editPic != null && prompt.isNotBlank() && !busy && !scanning
         Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
             .background(if (canEdit) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
@@ -261,6 +275,18 @@ fun Studio() {
             placeholder = { Text("Describe the action, camera and light, e.g. The girl stands up from the bench and runs along the path, camera follows her, sunny afternoon") },
             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White,
                 focusedBorderColor = Color(0xFFEC4899), unfocusedBorderColor = Color(0xFF2A2438)))
+        Box(Modifier.clip(RoundedCornerShape(12.dp)).background(CardBg)
+            .clickable(enabled = vidPrompt.isNotBlank() && helping?.startsWith("Error") != false && !busy) {
+                helping = "Starting…"
+                val idea = vidPrompt
+                Thread {
+                    val r = runCatching { improvePrompt(ctx, idea, true) { helping = it } }
+                    main.post { r.onSuccess { if (it.isNotBlank()) vidPrompt = it }
+                        helping = r.exceptionOrNull()?.let { "Error: ${it.message ?: it.javaClass.simpleName}" } }
+                }.start()
+            }.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Text("✨  Improve my prompt", color = Color.White, fontWeight = FontWeight.SemiBold)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(25 to "1 s", 49 to "2 s", 121 to "5 s").forEach { (n, label) ->
                 Box(Modifier.clip(RoundedCornerShape(12.dp))
@@ -299,6 +325,7 @@ fun Studio() {
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                     .background(if (err) Color(0x33FF5A5A) else Color(0x3328C76F)).padding(14.dp))
         }
+        helping?.let { Text("✨ $it", color = Muted, fontSize = 13.sp) }
         Job.last?.takeIf { !busy }?.let { (uri, video) ->
             Box(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp)).background(CardBg)
                 .clickable { openInGallery(ctx, uri, video) }, contentAlignment = Alignment.Center) {
@@ -375,7 +402,7 @@ fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> U
     val dir = ensureFlux(ctx) { f -> Job.status = "Downloading the photo editing AI (about 7.5 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
     onProgress(0f)
     var n = 0
-    val log = StringBuilder("Face Studio 5.4 ${Build.MODEL} ${Build.SOC_MODEL}\n")
+    val log = StringBuilder("Face Studio 5.5 ${Build.MODEL} ${Build.SOC_MODEL}\n")
     val out = try { fluxEdit(dir, loadBitmap(ctx, media), prompt, log) { Job.status = it; onProgress(minOf(.99f, ++n / 22f)) } }
         finally { saveLog(ctx, log) }
     val f = File(ctx.cacheDir, "faceStudioEdit_${System.currentTimeMillis()}.png")
@@ -417,6 +444,15 @@ fun keepAwake(ctx: Context) {
         ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
             Uri.parse("package:${ctx.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+}
+
+/** Downloads the prompt helper once (about 1 GB), then expands [idea]. Call off the main thread. */
+fun improvePrompt(ctx: Context, idea: String, video: Boolean, onStatus: (String) -> Unit): String {
+    val dir = File(ctx.filesDir, "helper").apply { mkdirs() }
+    if (!File(dir, HELPER_FILE).exists())
+        download(dir, mapOf(HELPER_FILE to HELPER_URL)) { onStatus("Downloading the prompt helper (about 1 GB, only the first time)… ${(it * 100).toInt()}%") }
+    onStatus("Writing a better prompt…")
+    return expandPrompt(File(dir, HELPER_FILE), ctx.cacheDir, idea, video)
 }
 
 /** Opens the finished file in the phone's Photos/Gallery app. */

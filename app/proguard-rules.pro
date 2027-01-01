@@ -10,3 +10,4 @@
 -keep class com.google.ai.edge.litert.** { *; }
 # Video engine: native code calls these by name.
 -keep class com.llmhub.llmhub.videogen.** { *; }
+-keep class com.google.ai.edge.litertlm.** { *; }

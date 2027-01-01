@@ -8,7 +8,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.example.facestudio"
-        minSdk = 29; targetSdk = 35; versionCode = 25; versionName = "5.4"
+        minSdk = 29; targetSdk = 35; versionCode = 26; versionName = "5.5"
         ndk { abiFilters += "arm64-v8a" } // phones only: drops x86/32-bit copies of OpenCV and MediaPipe
     }
     // A fixed key kept in the repo, so every build installs on the phone and updates the last one.
@@ -43,6 +43,7 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     implementation("com.google.ai.edge.litert:litert:2.1.5")
     implementation(project(":sdcpp"))
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.17.1") // 0.18+ ships Java 25 bytecode, too new for AGP 8.7
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
 }
