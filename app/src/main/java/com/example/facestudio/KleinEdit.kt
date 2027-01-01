@@ -34,7 +34,6 @@ fun kleinEdit(dir: File, photo: Bitmap, prompt: String): Bitmap {
     val s = 768f / maxOf(photo.width, photo.height)
     val w = ((photo.width * s).toInt() / 64 * 64).coerceAtLeast(64); val h = ((photo.height * s).toInt() / 64 * 64).coerceAtLeast(64)
     val rgb = toRgb(Bitmap.createScaledBitmap(photo, w, h, true))
-    // A native GPU crash cannot be caught: mark the try, and fall back to the CPU if the app died during it.
     // Always the main processor (CPU): the GPU path ran out of memory on 8 GB phones.
     val out = run {
         KleinNative.edit("", File(dir, KLEIN.keys.elementAt(0)).path, File(dir, KLEIN.keys.elementAt(1)).path, File(dir, KLEIN.keys.elementAt(2)).path,

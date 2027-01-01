@@ -293,7 +293,7 @@ fun Studio() {
         }
         Spacer(Modifier.height(10.dp))
         Text("Photo to video", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        Text("Pick a photo, write what should happen. 512×320, 24 fps. Runs on your phone's GPU in the background; try 1 s first to see your speed. First time downloads about 6.7 GB.",
+        Text("Pick a photo, write what should happen. 512×320, 24 fps. Runs on the main processor in the background; try 1 s first to see your speed. First time downloads about 6.7 GB.",
             color = Muted, fontSize = 13.sp)
         Step(6, "Start photo", if (vidPic == null) "Tap to pick a photo" else "Photo ready · tap to change",
             vidPic != null, vidThumb) { pickVid.launch(img) }

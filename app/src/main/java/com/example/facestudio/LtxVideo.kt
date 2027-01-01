@@ -47,10 +47,9 @@ fun ltxVideo(ctx: Context, dir: File, photo: Bitmap, src: Uri, prompt: String, f
     android.system.Os.setenv("GGML_OPENCL_KERNEL_CACHE_DIR", File(ctx.cacheDir, "ggml-cl-cache").absolutePath, false)
     val (w, h) = (if (best) 640 to 480 else 512 to 320).let { (a, b) -> if (photo.height > photo.width) b to a else a to b }
     onStatus("Loading the video AI…", 0f)
-    // T5 on the CPU (some mobile Vulkan drivers fail on its K-quant matmuls); transformer and VAE on the GPU.
-    val gpu = SdCppNative.nativeListDevices().contains("Vulkan")
+    // Everything on the main processor (CPU), flash attention on: the GPU path ran out of memory on 8 GB phones.
     val h0 = SdCppNative.nativeCreate(File(dir, files[0]).path, File(dir, files[1]).path, File(dir, files[2]).path,
-        if (gpu) "te=CPU,diffusion=Vulkan0,vae=Vulkan0" else "CPU", AI_THREADS, !gpu, "")
+        "CPU", AI_THREADS, true, "")
     if (h0 == 0L) error(SdCppNative.nativeLastError().ifBlank { "Could not load the video AI" })
     try {
         val t0 = System.currentTimeMillis()
@@ -61,7 +60,7 @@ fun ltxVideo(ctx: Context, dir: File, photo: Bitmap, src: Uri, prompt: String, f
             rgb(init), w, h, 1f, null, null, null,
             object : SdCppNative.Callback {
                 override fun onProgress(step: Int, steps: Int) =
-                    onStatus("Making the video: step $step/$steps (${min()} min${if (gpu) "" else ", on the CPU: no GPU found"})", .05f + .85f * step / steps)
+                    onStatus("Making the video: step $step/$steps (${min()} min${if (gpu) "" else ""})", .05f + .85f * step / steps)
                 override fun onStage(stage: Int) = when (stage) {
                     SdCppNative.STAGE_ENCODING_PROMPT -> onStatus("Reading your prompt…", .03f)
                     SdCppNative.STAGE_DECODING -> onStatus("Turning it into frames… (${min()} min)", .92f)
