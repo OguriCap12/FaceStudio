@@ -195,11 +195,9 @@ fun Studio() {
             color = Color(0xFFEC4899), trackColor = CardBg)
         if (!busy && !scanning) Text("⏱  Speed test (about 6 min)", color = Muted, fontSize = 14.sp,
             modifier = Modifier.clickable {
-                Job.busy = true; Job.status = "Starting the speed test…"
-                scope.launch(Dispatchers.Default) {
-                    runCatching { speedTest(ctx) { Job.status = it } }.onFailure { Job.status = "Error in speed test: ${it.message ?: it.javaClass.simpleName}" }
-                    Job.busy = false
-                }
+                if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                Job.bench = true; Job.busy = true; Job.progress = 0f; Job.status = "Starting the speed test…"
+                RenderService.start(ctx)
             }.padding(8.dp))
         status?.takeIf { !busy && !scanning }?.let { s ->
             val err = s.startsWith("Error") || s.startsWith("No face")

@@ -25,6 +25,7 @@ object Job {
     var busy by mutableStateOf(false)
     var status by mutableStateOf<String?>(null)
     @Volatile var visible = false
+    @Volatile var bench = false // run the speed test instead of a render
 }
 
 /** Renders as a foreground service, so it keeps going while you use other apps or turn the screen off. */
@@ -41,6 +42,16 @@ class RenderService : Service() {
         val wake = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "facestudio:render").apply { acquire(3 * 60 * 60 * 1000L) }
         Thread {
+            if (Job.bench) { // speed test in the foreground service too, so switching apps does not stop it
+                runCatching { speedTest(this) { Job.status = it } }.onFailure { Job.status = "Error in speed test: ${it.message ?: it.javaClass.simpleName}" }
+                Job.busy = false; Job.bench = false
+                if (wake.isHeld) wake.release()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                nm.notify(ID + 1, Notification.Builder(this, CH).setSmallIcon(R.drawable.ic_launcher_foreground)
+                    .setContentTitle("Speed test done").setContentText("Open Face Studio to see the results")
+                    .setAutoCancel(true).setContentIntent(open()).build())
+                stopSelf(); return@Thread
+            }
             var last = -1
             val r = try {
                 generate(this, Job.media!!, Job.people, Job.faces, Job.bg, Job.hue) { p ->
