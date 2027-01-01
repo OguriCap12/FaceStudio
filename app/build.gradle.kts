@@ -26,6 +26,7 @@ android {
     }
     packaging { jniLibs { useLegacyPackaging = true; pickFirsts += setOf("**/libc++_shared.so") } } // compressed native libs: smaller download, same speed
     buildFeatures { compose = true }
+    lint { checkReleaseBuilds = false } // AGP 8.7 lint crashes on Kotlin 2.3 metadata (needed by LiteRT)
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
