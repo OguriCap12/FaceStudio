@@ -11,6 +11,7 @@ object KleinNative {
                       prompt: String, negative: String, rgb: ByteArray, mask: ByteArray?, asReference: Boolean,
                       width: Int, height: Int, steps: Int, cfg: Float, strength: Float, seed: Long): ByteArray?
     external fun lastError(): String
+    external fun progress(): Int // step * 1000 + steps
 }
 
 private val KLEIN = mapOf(

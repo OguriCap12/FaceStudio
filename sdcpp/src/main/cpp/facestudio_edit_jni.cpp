@@ -2,9 +2,12 @@
 // FLUX.2 [klein]: the photo goes in as a reference image (in-context edit).
 // SD 1.5: the photo goes in as img2img start (strength), with an optional white-on-black mask for inpainting.
 #include <jni.h>
+#include <atomic>
 #include <string>
 #include <vector>
 #include "stable-diffusion.h"
+
+extern std::atomic<int> g_fs_step, g_fs_steps;  // set by the progress callback in sdcpp_jni.cpp
 
 namespace {
 std::string str(JNIEnv* env, jstring s) {
@@ -24,6 +27,8 @@ Java_com_example_facestudio_KleinNative_edit(JNIEnv* env, jobject, jstring model
                                              jbyteArray rgb, jbyteArray mask, jboolean as_reference,
                                              jint width, jint height, jint steps, jfloat cfg, jfloat strength, jlong seed) {
     g_error.clear();
+    g_fs_step = 0;
+    g_fs_steps = 0;
     std::string m = str(env, model), d = str(env, diffusion), l = str(env, llm), v = str(env, vae), b = str(env, backend),
                 p = str(env, prompt), n = str(env, negative);
     if (width % 64 || height % 64 || env->GetArrayLength(rgb) != width * height * 3) {
@@ -96,4 +101,10 @@ Java_com_example_facestudio_KleinNative_edit(JNIEnv* env, jobject, jstring model
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_example_facestudio_KleinNative_lastError(JNIEnv* env, jobject) {
     return env->NewStringUTF(g_error.c_str());
+}
+
+// Sampling progress of the running edit: step * 1000 + steps (0 before sampling starts).
+extern "C" JNIEXPORT jint JNICALL
+Java_com_example_facestudio_KleinNative_progress(JNIEnv*, jobject) {
+    return g_fs_step.load() * 1000 + g_fs_steps.load();
 }

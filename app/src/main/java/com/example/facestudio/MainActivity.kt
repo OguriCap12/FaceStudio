@@ -425,8 +425,7 @@ fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> U
     onProgress(0f)
     val t0 = System.currentTimeMillis()
     val ticker = Thread { // the engine reports no steps: show elapsed time
-        try { while (true) { val m = (System.currentTimeMillis() - t0) / 60000
-            Job.status = "Editing your photo… $m min (usually about 10 min)"; onProgress(minOf(.95f, m / 12f)); Thread.sleep(15_000) } }
+        try { while (true) { editTick(t0, onProgress); Thread.sleep(3_000) } }
         catch (_: InterruptedException) {}
     }.apply { start() }
     val out = try { kleinEdit(dir, loadBitmap(ctx, media), prompt) } finally { ticker.interrupt() }
@@ -435,13 +434,24 @@ fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> U
     return Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, f, false), false)
 }
 
+/** Shows real sampling steps, then "finishing" while the picture is decoded. */
+fun editTick(t0: Long, onProgress: (Float) -> Unit) {
+    val s = (System.currentTimeMillis() - t0) / 1000
+    val p = runCatching { KleinNative.progress() }.getOrDefault(0); val step = p / 1000; val steps = p % 1000 // 0 until the engine library is loaded
+    val time = "${s / 60} min ${s % 60} s"
+    when {
+        steps == 0 -> { Job.status = "Reading your photo and prompt… $time"; onProgress(.02f) }
+        step < steps -> { Job.status = "Editing: step $step of $steps… $time"; onProgress(.05f + .85f * step / steps) }
+        else -> { Job.status = "Finishing the picture… $time"; onProgress(.95f) }
+    }
+}
+
 /** The fast editor: SD 1.5 img2img / inpainting at 512x512. */
 fun fastEditPhoto(ctx: Context, media: Uri, prompt: String, fe: FastEdit, onProgress: (Float) -> Unit): Result {
     val dir = ensureSd15(ctx) { f -> Job.status = "Downloading the fast editor (about 1.8 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
     val t0 = System.currentTimeMillis()
     val ticker = Thread {
-        try { while (true) { val s = (System.currentTimeMillis() - t0) / 1000
-            Job.status = "Editing your photo (fast)… ${s / 60} min ${s % 60} s"; onProgress(minOf(.95f, s / 180f)); Thread.sleep(5_000) } }
+        try { while (true) { editTick(t0, onProgress); Thread.sleep(3_000) } }
         catch (_: InterruptedException) {}
     }.apply { start() }
     val out = try { sd15Edit(dir, loadBitmap(ctx, media), fe.mask, prompt, fe.strength, fe.steps) } finally { ticker.interrupt() }

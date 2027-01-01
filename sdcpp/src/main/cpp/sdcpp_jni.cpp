@@ -24,6 +24,9 @@
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+// Face Studio: last sampling step of any generation (photo edits read it for their progress bar).
+std::atomic<int> g_fs_step{0}, g_fs_steps{0};
+
 namespace {
 
 JavaVM* g_vm = nullptr;
@@ -104,6 +107,8 @@ void on_sd_log(enum sd_log_level_t level, const char* text, void*) {
 }
 
 void on_sd_progress(int step, int steps, float, void*) {
+    g_fs_step = step;
+    g_fs_steps = steps;
     if (steps != g_expected_steps.load()) {
         return;
     }
