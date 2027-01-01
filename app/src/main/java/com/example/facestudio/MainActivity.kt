@@ -193,7 +193,7 @@ fun Studio() {
         if (busy) status?.let { Text(it, color = Muted, fontSize = 13.sp) }
         if (busy) LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
             color = Color(0xFFEC4899), trackColor = CardBg)
-        if (!busy && !scanning) Text("⏱  Speed test (about 6 min)", color = Muted, fontSize = 14.sp,
+        if (!busy && !scanning) Text("⏱  Speed test (about 4 min)", color = Muted, fontSize = 14.sp,
             modifier = Modifier.clickable {
                 if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
                 Job.bench = true; Job.busy = true; Job.progress = 0f; Job.status = "Starting the speed test…"
@@ -251,7 +251,7 @@ class Result(val message: String, val uri: Uri?, val video: Boolean)
 fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bitmap>, bg: Bitmap?, hue: Int?,
              onProgress: (Float) -> Unit): Result {
     val isVideo = ctx.contentResolver.getType(media)?.startsWith("video") == true
-    ensureAi(ctx) { f -> Job.status = "Downloading the AI models (about 1.1 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+    ensureAi(ctx) { f -> Job.status = "Downloading the AI models (about 1.2 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
     Job.status = null; onProgress(0f)
     Engine(ctx, video = isVideo).use { eng ->
         val sources = faces.mapValues { (k, b) -> eng.makeSource(b) ?: return Result("No face found in the photo for Person ${k + 1}", null, false) }

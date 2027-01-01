@@ -153,9 +153,9 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
 
     private val aiDir = File(ctx.filesDir, "ai")
     private var aiSwap: AiSwap? = null
-    private fun ai() = aiSwap ?: AiSwap(aiDir, Runtime.getRuntime().availableProcessors()).also { aiSwap = it }
+    private fun ai() = aiSwap ?: AiSwap(aiDir, AI_THREADS).also { aiSwap = it }
     private var finderAi: FaceFinder? = null
-    private fun finder() = finderAi ?: FaceFinder(aiDir, Runtime.getRuntime().availableProcessors()).also { finderAi = it }
+    private fun finder() = finderAi ?: FaceFinder(aiDir, AI_THREADS).also { finderAi = it }
 
     /** Where to look for a person this frame (px) and how far: their MediaPipe face if found, else where they should be. */
     private fun ref(t: Track, w: Int, h: Int): Pair<Point, Double>? {
@@ -177,7 +177,7 @@ class Engine(ctx: Context, video: Boolean = false) : AutoCloseable {
     }
 
     private var beardAi: Debeard? = null
-    private fun debeard() = beardAi ?: Debeard(aiDir, Runtime.getRuntime().availableProcessors()).also { beardAi = it }
+    private fun debeard() = beardAi ?: Debeard(aiDir, AI_THREADS).also { beardAi = it }
 
     // ---------- tracking ----------
 

@@ -61,25 +61,31 @@ class Debeard(dir: File, threads: Int) : AutoCloseable {
 
     /** Repaints the beard area of this face (RGB frame, in place). prev: last frame's result for this person, eased in. */
     fun apply(frame: Mat, p: List<Point>, look: Look) {
+        look.beardFrame++
         val (c, m) = align(frame, five(p), WIDE, 1.0, 512)
         val a = DoubleArray(6) { m.get(it / 3, it % 3)[0] }
         val q = p.map { Point(a[0] * it.x + a[1] * it.y + a[2], a[3] * it.x + a[4] * it.y + a[5]) }
         val (zone, lips) = zoneAndLips(q, 512, 512)
         val k = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(13.0, 13.0)); Imgproc.dilate(zone, zone, k); zone.setTo(Scalar(0.0), lips)
+        val reuse = look.beardPrev != null && look.beardFrame % 2 == 0 // every other frame: the face-aligned crop barely changes
+        val out = if (reuse) look.beardPrev!!.clone() else lamaRun(c, zone)
+        if (!reuse) look.beardPrev?.let { Core.addWeighted(out, .55, it, .45, 0.0, out); it.release() } // smooth over time
+        if (!reuse) look.beardPrev = out.clone()
+        val soft = Mat(); zone.convertTo(soft, CvType.CV_32F, 1 / 255.0); Imgproc.GaussianBlur(soft, soft, Size(0.0, 0.0), 4.0)
+        val lf = Mat(); lips.convertTo(lf, CvType.CV_32F, -1 / 255.0, 1.0); Imgproc.GaussianBlur(lf, lf, Size(0.0, 0.0), 1.5); Core.multiply(soft, lf, soft)
+        paste(frame, out, m, soft, 1.0)
+        jawShadow(frame, p)
+        listOf(c, m, zone, lips, k, out, soft, lf).forEach { it.release() }
+    }
+
+    private fun lamaRun(c: Mat, zone: Mat): Mat {
         val mask = FloatArray(512 * 512); val z = ByteArray(512 * 512); zone.get(0, 0, z); for (i in z.indices) if (z[i] != 0.toByte()) mask[i] = 1f
         val inputs = mapOf("image" to OnnxTensor.createTensor(env, FloatBuffer.wrap(chw(c, 1 / 255.0, 0.0)), longArrayOf(1, 3, 512, 512)),
             "mask" to OnnxTensor.createTensor(env, FloatBuffer.wrap(mask), longArrayOf(1, 1, 512, 512)))
         val raw = try { lama.run(inputs).use { r -> (r[0] as OnnxTensor).floatBuffer.let { b -> FloatArray(b.remaining()).also { b.get(it) } } } }
             finally { inputs.values.forEach { it.close() } }
         val sc = if ((raw.maxOrNull() ?: 0f) <= 1.5f) 255.0 else 1.0
-        val out = fromChw(raw, 512, sc, 0.0)
-        look.beardPrev?.let { Core.addWeighted(out, .55, it, .45, 0.0, out); it.release() } // smooth over time, in the face-aligned crop
-        look.beardPrev = out.clone()
-        val soft = Mat(); zone.convertTo(soft, CvType.CV_32F, 1 / 255.0); Imgproc.GaussianBlur(soft, soft, Size(0.0, 0.0), 4.0)
-        val lf = Mat(); lips.convertTo(lf, CvType.CV_32F, -1 / 255.0, 1.0); Imgproc.GaussianBlur(lf, lf, Size(0.0, 0.0), 1.5); Core.multiply(soft, lf, soft)
-        paste(frame, out, m, soft, 1.0)
-        jawShadow(frame, p)
-        listOf(c, m, zone, lips, k, out, soft, lf).forEach { it.release() }
+        return fromChw(raw, 512, sc, 0.0)
     }
 
     override fun close() { lama.close(); opts.close() }

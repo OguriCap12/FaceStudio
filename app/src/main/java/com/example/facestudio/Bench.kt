@@ -10,7 +10,7 @@ import java.nio.FloatBuffer
 
 /**
  * Speed test: times each AI model the app uses on this phone (blank inputs; speed does not depend on the picture),
- * compares 4 and 8 CPU threads, runs the restore model for 3 minutes to see how much heat slows it, and reports memory.
+ * runs the swap model for 2 minutes to see how much heat slows it, and reports memory.
  * Replaces guesses with real numbers for planning the photo and video features.
  */
 fun speedTest(ctx: Context, say: (String) -> Unit) {
@@ -23,9 +23,9 @@ fun speedTest(ctx: Context, say: (String) -> Unit) {
         Triple("Face finder", FIND_FILES[0], mapOf("input" to longArrayOf(1, 3, 640, 640))),
         Triple("68 points", FIND_FILES[1], mapOf("input" to longArrayOf(1, 3, 256, 256))),
         Triple("Face swap", AI_FILES[1], mapOf("target" to longArrayOf(1, 3, 128, 128), "source" to longArrayOf(1, 512))),
-        Triple("Restore", AI_FILES[2], mapOf("input" to longArrayOf(1, 3, 512, 512))),
+        Triple("Restore", AI_FILES[2], mapOf("input" to longArrayOf(1, 3, 256, 256))),
         Triple("Beard remover", LAMA_FILE, mapOf("image" to longArrayOf(1, 3, 512, 512), "mask" to longArrayOf(1, 1, 512, 512))))
-    for (threads in intArrayOf(4, 8)) {
+    for (threads in intArrayOf(AI_THREADS)) {
         val opts = OrtSession.SessionOptions().apply { setIntraOpNumThreads(threads); setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT) }
         for ((name, file, ins) in models) {
             say("${out}Timing $name with $threads threads…")
@@ -38,16 +38,16 @@ fun speedTest(ctx: Context, say: (String) -> Unit) {
         }
         opts.close()
     }
-    // heat: the restore model non-stop for 3 minutes, first minute vs last minute
-    OrtSession.SessionOptions().apply { setIntraOpNumThreads(4) }.use { opts -> env.createSession(File(dir, AI_FILES[2]).path, opts).use { s ->
+    // heat: the swap model non-stop for 2 minutes, first 40 s vs last 40 s
+    OrtSession.SessionOptions().apply { setIntraOpNumThreads(AI_THREADS) }.use { opts -> env.createSession(File(dir, AI_FILES[1]).path, opts).use { s ->
         val start = System.nanoTime(); val times = ArrayList<Pair<Long, Long>>()
-        while (System.nanoTime() - start < 180_000_000_000L) {
-            val inputs = mapOf("input" to t(1, 3, 512, 512)); val t0 = System.nanoTime(); s.run(inputs).close(); inputs.values.forEach { it.close() }
+        while (System.nanoTime() - start < 120_000_000_000L) {
+            val inputs = mapOf("target" to t(1, 3, 128, 128), "source" to t(1, 512)); val t0 = System.nanoTime(); s.run(inputs).close(); inputs.values.forEach { it.close() }
             times += (t0 - start) / 1_000_000_000 to (System.nanoTime() - t0) / 1_000_000
-            say("${out}Heat test ${(System.nanoTime() - start) / 1_000_000_000}/180 s…")
+            say("${out}Heat test ${(System.nanoTime() - start) / 1_000_000_000}/120 s…")
         }
         fun avg(f: (Long) -> Boolean) = times.filter { f(it.first) }.map { it.second }.average().toLong()
-        out.append("Heat: restore ${avg { it < 60 }} ms first minute, ${avg { it >= 120 }} ms last minute\n")
+        out.append("Heat: swap ${avg { it < 40 }} ms at start, ${avg { it >= 80 }} ms after 80 s\n")
     } }
     say("Speed test done — screenshot this and send it:\n$out")
 }

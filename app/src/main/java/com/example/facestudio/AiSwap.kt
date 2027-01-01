@@ -15,7 +15,8 @@ import kotlin.math.sqrt
 // AI face swap. ArcFace reads who the new person is; inswapper draws their face onto each frame's face, keeping that
 // frame's light, expression and blur (what makes it look real); GFPGAN restores fine detail. OpenCV + ONNX Runtime only.
 
-val AI_FILES = listOf("arcface_w600k_r50.onnx", "inswapper_128_fp16.onnx", "gfpgan_1.4.onnx") // from huggingface.co/facefusion/models-3.0.0
+// full-precision swap (the fp16 one ran ~6 s a frame on the phone) and GPEN-256 restore (~6x faster than GFPGAN-512, near the same look)
+val AI_FILES = listOf("arcface_w600k_r50.onnx", "inswapper_128.onnx", "gpen_bfr_256.onnx") // from huggingface.co/facefusion/models-3.0.0
 private val ARC = doubleArrayOf(38.2946, 51.6963, 73.5318, 51.5014, 56.0252, 71.7366, 41.5493, 92.3655, 70.7299, 92.2041)
 private val FFHQ = doubleArrayOf(192.98138, 239.94708, 318.90277, 240.1936, 256.63416, 314.01935, 201.26117, 371.41043, 313.08905, 371.15118)
 
@@ -32,7 +33,7 @@ class AiSwap(dir: File, threads: Int) : AutoCloseable {
     private val gfp = env.createSession(File(dir, AI_FILES[2]).path, opts)
     // inswapper's identity projection (its unused 512x512 initializer), saved as little-endian float32
     private val emap = FloatArray(512 * 512).also { ByteBuffer.wrap(File(dir, "emap.bin").readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it) }
-    private val mask128 = softBox(128, .06); private val mask512 = softBox(512, .05)
+    private val mask128 = softBox(128, .06); private val mask256 = softBox(256, .05)
 
     /** Reads who is in a photo (RGB) from its 468 points. */
     fun identity(rgb: Mat, pts: List<Point>): SourceFace {
@@ -53,14 +54,14 @@ class AiSwap(dir: File, threads: Int) : AutoCloseable {
         val face = fromChw(out, 128, 255.0, 0.0); paste(frame, face, m, mask128, fade, p68)
         listOf(c, m, face).forEach { it.release() }
         if (restore <= 0) return
-        val (c5, m5) = align(frame, k5, FFHQ, 1.0, 512) // restore detail on the swapped face
-        val g = fromChw(infer(gfp, mapOf("input" to tensor(chw(c5, 2 / 255.0, -1.0), 3, 512))), 512, 127.5, 127.5)
+        val (c5, m5) = align(frame, k5, FFHQ, .5, 256) // restore detail on the swapped face
+        val g = fromChw(infer(gfp, mapOf("input" to tensor(chw(c5, 2 / 255.0, -1.0), 3, 256))), 256, 127.5, 127.5)
         Core.addWeighted(c5, 1 - restore, g, restore, 0.0, g)
-        paste(frame, g, m5, mask512, fade, p68)
+        paste(frame, g, m5, mask256, fade, p68)
         listOf(c5, m5, g).forEach { it.release() }
     }
 
-    override fun close() { arc.close(); swp.close(); gfp.close(); opts.close(); mask128.release(); mask512.release() }
+    override fun close() { arc.close(); swp.close(); gfp.close(); opts.close(); mask128.release(); mask256.release() }
 
     private fun infer(s: OrtSession, inputs: Map<String, OnnxTensor>): FloatArray = try {
         s.run(inputs).use { r -> (r[0] as OnnxTensor).floatBuffer.let { b -> FloatArray(b.remaining()).also { b.get(it) } } }

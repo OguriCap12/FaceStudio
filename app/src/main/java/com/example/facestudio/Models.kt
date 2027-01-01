@@ -6,6 +6,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 private const val HF = "https://huggingface.co/facefusion/models-3.0.0/resolve/main/"
+/** Big cores only: the phone measured 4 threads clearly faster than 8 (the small cores slow every step down). */
+const val AI_THREADS = 4
 
 /** Downloads the AI models into the app's storage the first time (about 1.1 GB); later runs use them offline. */
 fun ensureAi(ctx: Context, onProgress: (Float) -> Unit) {
@@ -13,6 +15,7 @@ fun ensureAi(ctx: Context, onProgress: (Float) -> Unit) {
     File(dir, "emap.bin").let { f -> if (!f.exists()) ctx.assets.open("emap.bin").use { i -> f.outputStream().use { i.copyTo(it) } } }
     val urls = (AI_FILES + FIND_FILES).associateWith { HF + it } + (LAMA_FILE to "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx")
     val todo = urls.keys.filter { !File(dir, it).exists() }
+    dir.listFiles()?.forEach { if (it.name.endsWith(".onnx") && it.name !in urls) it.delete() } // old models from earlier versions
     todo.forEachIndexed { k, name ->
         val c = URL(urls.getValue(name)).openConnection() as HttpURLConnection
         c.connectTimeout = 20_000; c.readTimeout = 60_000
