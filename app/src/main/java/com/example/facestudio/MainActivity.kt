@@ -124,7 +124,7 @@ fun Studio() {
     var editMask by remember { mutableStateOf(blankMask()) }
     var editFast by remember { mutableStateOf(true) }
     var editStrength by remember { mutableFloatStateOf(0.7f) }
-    var editSteps by remember { mutableIntStateOf(20) }
+    var editSteps by remember { mutableIntStateOf(15) }
     var prompt by remember { mutableStateOf("") }
     var vidPic by remember { mutableStateOf<Uri?>(null) }
     var vidThumb by remember { mutableStateOf<Bitmap?>(null) }
@@ -251,7 +251,7 @@ fun Studio() {
             }
         }
         Text(if (editFast) "Fast: Stable Diffusion 1.5, square 512×512, about 1–3 min (not measured yet). Paint over the part to change, or leave it blank to change the whole photo. First time downloads about 1.8 GB."
-             else "Best: FLUX.2 klein, up to 768 px, keeps your photo's shape, follows prompts much better. About 5–20 min. First time downloads about 5.2 GB.",
+             else "Best: FLUX.2 klein, up to 512 px, keeps your photo's shape, follows prompts much better. About 10 min (estimate). First time downloads about 5.2 GB.",
             color = Muted, fontSize = 13.sp)
         Step(5, "Photo to edit", if (editPic == null) "Tap to pick a photo" else "Photo ready · tap to change",
             editPic != null, editThumb) { pickEdit.launch(img) }
@@ -431,7 +431,7 @@ fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> U
     val t0 = System.currentTimeMillis()
     val ticker = Thread { // the engine reports no steps: show elapsed time
         try { while (true) { val m = (System.currentTimeMillis() - t0) / 60000
-            Job.status = "Editing your photo… $m min (usually 5–20 min)"; onProgress(minOf(.95f, m / 20f)); Thread.sleep(15_000) } }
+            Job.status = "Editing your photo… $m min (usually about 10 min)"; onProgress(minOf(.95f, m / 12f)); Thread.sleep(15_000) } }
         catch (_: InterruptedException) {}
     }.apply { start() }
     val out = try { kleinEdit(dir, loadBitmap(ctx, media), prompt) } finally { ticker.interrupt() }

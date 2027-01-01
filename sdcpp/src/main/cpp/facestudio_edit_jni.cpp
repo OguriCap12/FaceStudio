@@ -47,6 +47,8 @@ Java_com_example_facestudio_KleinNative_edit(JNIEnv* env, jobject, jstring model
     cp.vae_path             = v.empty() ? nullptr : v.c_str();
     cp.n_threads            = threads;
     cp.enable_mmap          = true;
+    cp.flash_attn           = true;  // faster, smaller attention on the CPU
+    cp.diffusion_flash_attn = true;
     cp.auto_fit             = true;
     cp.backend              = b.empty() ? nullptr : b.c_str();
     cp.params_backend       = "te=disk";  // text encoder streamed from storage: never resident beside the DiT

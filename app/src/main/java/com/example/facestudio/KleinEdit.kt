@@ -28,10 +28,10 @@ fun ensureKlein(ctx: Context, onProgress: (Float) -> Unit): File {
     return dir
 }
 
-/** Edits [photo] (long side 768 px) as [prompt] says, on the CPU. */
+/** Edits [photo] (long side 512 px) as [prompt] says, on the CPU. */
 fun kleinEdit(dir: File, photo: Bitmap, prompt: String): Bitmap {
     SdCppNative.ensureLoaded()
-    val s = 768f / maxOf(photo.width, photo.height)
+    val s = 512f / maxOf(photo.width, photo.height) // 512 long side: over 2x faster than 768 on the CPU
     val w = ((photo.width * s).toInt() / 64 * 64).coerceAtLeast(64); val h = ((photo.height * s).toInt() / 64 * 64).coerceAtLeast(64)
     val rgb = toRgb(Bitmap.createScaledBitmap(photo, w, h, true))
     // Always the main processor (CPU): the GPU path ran out of memory on 8 GB phones.
