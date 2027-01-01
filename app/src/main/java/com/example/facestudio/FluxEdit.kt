@@ -31,16 +31,20 @@ fun ensureFlux(ctx: Context, onProgress: (Float) -> Unit): File {
 }
 
 /** Edits [photo] (center-squared to 256 px) as [prompt] says. Minutes on a phone CPU. */
-fun fluxEdit(dir: File, photo: Bitmap, prompt: String, onStatus: (String) -> Unit): Bitmap {
+fun fluxEdit(dir: File, photo: Bitmap, prompt: String, log: StringBuilder, onStatus: (String) -> Unit): Bitmap {
     fun f(n: String) = ByteBuffer.wrap(File(dir, "$n.bin").readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().let { b -> FloatArray(b.remaining()).also { b.get(it) } }
     fun i(n: String) = ByteBuffer.wrap(File(dir, "$n.bin").readBytes()).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().let { b -> IntArray(b.remaining()).also { b.get(it) } }
     val t0 = System.currentTimeMillis()
     fun sec() = (System.currentTimeMillis() - t0) / 1000
     val env = Environment.create()
     try {
-        fun run(name: String, vararg x: FloatArray) = ChunkRunner.gpu(env, name, dir, x.toList())
+        fun run(name: String, vararg x: FloatArray) = ChunkRunner.gpu(env, name, dir, x.toList()).also { o ->
+            // Per-graph numbers, saved next to the result, to compare the phone against the host run.
+            o.forEachIndexed { k, a -> var lo = Float.MAX_VALUE; var hi = -Float.MAX_VALUE; var sum = 0.0; var bad = 0
+                for (v in a) { if (v.isNaN() || v.isInfinite()) bad++ else { if (v < lo) lo = v; if (v > hi) hi = v; sum += v } }
+                log.append("$name[$k] n=${a.size} min=$lo max=$hi mean=${sum / a.size} bad=$bad t=${sec()}s\n") } }
         val bnMean = f("bn_mean"); val bnStd = f("bn_std"); val plane = SIDE * SIDE
-        val (emb, mask) = PromptEncoder(dir).use { e -> val t = e.tokenize(prompt); e.embed(t) to e.attentionMask(t) }
+        val (emb, mask) = PromptEncoder(dir).use { e -> val t = e.tokenize(prompt); log.append("prompt=\"$prompt\" tokens=${t.realCount}\n"); e.embed(t) to e.attentionMask(t) }
 
         onStatus("Reading your photo…")
         val lat = run("kv_vae_enc.tflite", planar(photo))[0]

@@ -286,6 +286,12 @@ fun Studio() {
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                     .background(if (err) Color(0x33FF5A5A) else Color(0x3328C76F)).padding(14.dp))
         }
+        Job.last?.takeIf { !busy }?.let { (uri, video) ->
+            Box(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp)).background(CardBg)
+                .clickable { openInGallery(ctx, uri, video) }, contentAlignment = Alignment.Center) {
+                Text("📂  Open my last result", color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
 
@@ -340,12 +346,12 @@ fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bit
             eng.startTracks(people, sources)
             val bgMat = bg?.let { eng.toRgb(it) }
             return if (isVideo) {
-                Result("Done! Saved to Movies/FaceStudio 🎉", save(ctx, eng.processVideo(ctx, media, bgMat, hue, onProgress), true), true)
+                Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, eng.processVideo(ctx, media, bgMat, hue, onProgress), true), true)
             } else {
                 val out = eng.process(eng.shrink(loadBitmap(ctx, media), 1600), bgMat, hue)
                 val f = File(ctx.cacheDir, "faceStudio_${System.currentTimeMillis()}.png")
                 f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                Result("Done! Saved to Pictures/FaceStudio 🎉", save(ctx, f, false), false)
+                Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, f, false), false)
             }
         }
     }
@@ -356,10 +362,12 @@ fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> U
     val dir = ensureFlux(ctx) { f -> Job.status = "Downloading the photo editing AI (about 7.5 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
     onProgress(0f)
     var n = 0
-    val out = fluxEdit(dir, loadBitmap(ctx, media), prompt) { Job.status = it; onProgress(minOf(.99f, ++n / 22f)) }
+    val log = StringBuilder("Face Studio 5.3 ${Build.MODEL} ${Build.SOC_MODEL}\n")
+    val out = try { fluxEdit(dir, loadBitmap(ctx, media), prompt, log) { Job.status = it; onProgress(minOf(.99f, ++n / 22f)) } }
+        finally { saveLog(ctx, log) }
     val f = File(ctx.cacheDir, "faceStudioEdit_${System.currentTimeMillis()}.png")
     f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
-    return Result("Done! Saved to Pictures/FaceStudio 🎉", save(ctx, f, false), false)
+    return Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, f, false), false)
 }
 
 fun editPhotoAny(ctx: Context, media: Uri, prompt: String, frames: Int, onProgress: (Float) -> Unit) = editPhoto(ctx, media, prompt, onProgress)
@@ -368,13 +376,24 @@ fun editPhotoAny(ctx: Context, media: Uri, prompt: String, frames: Int, onProgre
 fun photoToVideo(ctx: Context, media: Uri, prompt: String, frames: Int, onProgress: (Float) -> Unit): Result {
     val dir = ensureLtx(ctx) { f -> Job.status = "Downloading the video AI (about 6.7 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
     val f = ltxVideo(ctx, dir, loadBitmap(ctx, media), media, prompt, frames) { s, p -> Job.status = s; onProgress(p) }
-    return Result("Done! Saved to Movies/FaceStudio 🎉", save(ctx, f, true), true)
+    return Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, f, true), true)
 }
 
 fun loadBitmap(ctx: Context, uri: Uri): Bitmap =
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { d, _, _ ->
         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }.copy(Bitmap.Config.ARGB_8888, false)
+
+/** Writes the edit's numbers to Download/FaceStudio_edit_log.txt so the user can send it. */
+fun saveLog(ctx: Context, log: StringBuilder) = runCatching {
+    val v = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, "FaceStudio_edit_log_${System.currentTimeMillis()}.txt")
+        put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, "Download")
+    }
+    val u = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
+    ctx.contentResolver.openOutputStream(u)!!.use { it.write(log.toString().toByteArray()) }
+}
 
 /** Opens the finished file in the phone's Photos/Gallery app. */
 fun openInGallery(ctx: Context, uri: Uri, video: Boolean) {
@@ -387,7 +406,9 @@ fun save(ctx: Context, file: File, video: Boolean): Uri {
     val values = ContentValues().apply {
         put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
         put(MediaStore.MediaColumns.MIME_TYPE, if (video) "video/mp4" else "image/png")
-        put(MediaStore.MediaColumns.RELATIVE_PATH, if (video) "Movies/FaceStudio" else "Pictures/FaceStudio")
+        // DCIM + date taken: shows at the top of the Gallery's main photo list, not only under Albums.
+        put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/FaceStudio")
+        put(MediaStore.MediaColumns.DATE_TAKEN, System.currentTimeMillis())
     }
     val col = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
     val uri = ctx.contentResolver.insert(col, values)!!

@@ -27,6 +27,7 @@ object Job {
     @Volatile var visible = false
     @Volatile var bench = false // run the speed test instead of a render
     @Volatile var editPrompt: String? = null // set: edit Job.media with this prompt (FLUX) instead of a render
+    @Volatile var last: Pair<Uri, Boolean>? = null // the newest saved result, for the "Open" button
     @Volatile var videoFrames = 0 // with editPrompt: make a video of this many frames (LTX-Video) instead
 }
 
@@ -66,6 +67,7 @@ class RenderService : Service() {
                     if (pc != last) { last = pc; nm.notify(ID, note(pc)) }
                 }
             } catch (e: Throwable) { Result("Error: ${e.message ?: e.javaClass.simpleName}", null, false) }
+            r.uri?.let { Job.last = it to r.video }
             Job.status = r.message; Job.busy = false; Job.editPrompt = null; Job.videoFrames = 0
             if (wake.isHeld) wake.release()
             stopForeground(STOP_FOREGROUND_REMOVE)
