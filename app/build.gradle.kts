@@ -8,7 +8,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.example.facestudio"
-        minSdk = 29; targetSdk = 35; versionCode = 28; versionName = "5.7"
+        minSdk = 29; targetSdk = 35; versionCode = 29; versionName = "5.8"
         ndk { abiFilters += "arm64-v8a" } // phones only: drops x86/32-bit copies of OpenCV and MediaPipe
     }
     // A fixed key kept in the repo, so every build installs on the phone and updates the last one.

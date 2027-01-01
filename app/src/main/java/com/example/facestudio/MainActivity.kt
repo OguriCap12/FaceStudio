@@ -305,7 +305,7 @@ fun Studio() {
                 }
             }
         }
-        if (vidBest) Text("Best: Wan 2.2 (5B), 640×480 (same size as Senzia clips), follows prompts much better. Roughly 1–3 hours for 5 s (not measured yet). Plug in the charger, close other apps, screen can be off, but keep the phone switched ON. First time downloads about 8 GB.",
+        if (vidBest) Text("Best: Wan 2.2 (5B), 720p (1280×704), follows prompts much better. A 5 s clip can take all night (not measured yet); try 1 s first. Plug in the charger, close other apps, screen can be off, but keep the phone switched ON. First time downloads about 8 GB.",
             color = Muted, fontSize = 13.sp)
         val canVid = vidPic != null && vidPrompt.isNotBlank() && !busy && !scanning
         Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
