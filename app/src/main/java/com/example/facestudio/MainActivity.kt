@@ -297,7 +297,7 @@ fun Studio() {
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(false to "⚡ Fast", true to "🌙 Best (overnight)").forEach { (b, label) ->
+            listOf(false to "⚡ Fast", true to "🎯 Follows prompt").forEach { (b, label) ->
                 Box(Modifier.clip(RoundedCornerShape(12.dp))
                     .background(if (vidBest == b) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
                     .clickable { vidBest = b }.padding(horizontal = 18.dp, vertical = 10.dp)) {
@@ -305,7 +305,7 @@ fun Studio() {
                 }
             }
         }
-        if (vidBest) Text("Best: Wan 2.2 (5B), 640×480 (same size as Senzia clips), follows prompts much better. Roughly 1–3 hours for 5 s (not measured yet); try 1 s first. Plug in the charger, close other apps, screen can be off, but keep the phone switched ON. First time downloads about 8 GB.",
+        if (vidBest) Text("Follows prompt: Wan 2.2 (5B Turbo, 4 steps), 640×480 (same size as Senzia clips), follows prompts much better. Roughly 1–3 hours for 5 s (not measured yet); try 1 s first. Plug in the charger, close other apps, screen can be off, but keep the phone switched ON. First time downloads about 8 GB.",
             color = Muted, fontSize = 13.sp)
         val canVid = vidPic != null && vidPrompt.isNotBlank() && !busy && !scanning
         Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
