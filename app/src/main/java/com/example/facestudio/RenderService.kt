@@ -29,7 +29,6 @@ object Job {
     @Volatile var editPrompt: String? = null // set: edit Job.media with this prompt (FLUX) instead of a render
     @Volatile var last: Pair<Uri, Boolean>? = null // the newest saved result, for the "Open" button
     @Volatile var fastEdit: FastEdit? = null // set: photo edit with SD 1.5 instead of FLUX
-    @Volatile var bestVideo = false // overnight Wan 2.2 instead of LTX
     @Volatile var videoFrames = 0 // with editPrompt: make a video of this many frames (LTX-Video) instead
 }
 

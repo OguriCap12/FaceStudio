@@ -130,7 +130,6 @@ fun Studio() {
     var vidThumb by remember { mutableStateOf<Bitmap?>(null) }
     var vidPrompt by remember { mutableStateOf("") }
     var vidFrames by remember { mutableIntStateOf(25) }
-    var vidBest by remember { mutableStateOf(false) }
     var helping by remember { mutableStateOf<String?>(null) } // prompt helper status, null when idle
     val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val pickVid = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
@@ -233,6 +232,7 @@ fun Studio() {
         if (busy) status?.let { Text(it, color = Muted, fontSize = 13.sp) }
         if (busy) LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
             color = Color(0xFFEC4899), trackColor = CardBg)
+        if (busy) StopButton()
         if (!busy && !scanning) Text("⏱  Speed test (about 4 min)", color = Muted, fontSize = 14.sp,
             modifier = Modifier.clickable {
                 if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -322,24 +322,13 @@ fun Studio() {
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(false to "⚡ Fast", true to "🎯 Follows prompt").forEach { (b, label) ->
-                Box(Modifier.clip(RoundedCornerShape(12.dp))
-                    .background(if (vidBest == b) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
-                    .clickable { vidBest = b }.padding(horizontal = 18.dp, vertical = 10.dp)) {
-                    Text(label, color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        if (vidBest) Text("Follows prompt: Wan 2.2 (5B Turbo, 4 steps), 640×480 (same size as Senzia clips), follows prompts much better. Roughly 1–3 hours for 5 s (not measured yet); try 1 s first. Plug in the charger, close other apps, screen can be off, but keep the phone switched ON. First time downloads about 8 GB.",
-            color = Muted, fontSize = 13.sp)
         val canVid = vidPic != null && vidPrompt.isNotBlank() && !busy && !scanning
         Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
             .background(if (canVid) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
             .clickable(enabled = canVid) {
                 if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
-                Job.media = vidPic; Job.editPrompt = vidPrompt.trim(); Job.videoFrames = vidFrames; Job.bestVideo = vidBest
-                if (vidBest) keepAwake(ctx)
+                Job.media = vidPic; Job.editPrompt = vidPrompt.trim(); Job.videoFrames = vidFrames
+                keepAwake(ctx)
                 Job.busy = true; Job.progress = 0f; Job.status = "Starting…"
                 RenderService.start(ctx)
             }, contentAlignment = Alignment.Center) {
@@ -352,6 +341,12 @@ fun Studio() {
                     .background(if (err) Color(0x33FF5A5A) else Color(0x3328C76F)).padding(14.dp))
         }
         helping?.let { Text("✨ $it", color = Muted, fontSize = 13.sp) }
+        if (busy) { // also down here, next to the photo and video sections
+            status?.let { Text(it, color = Muted, fontSize = 13.sp) }
+            LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                color = Color(0xFFEC4899), trackColor = CardBg)
+            StopButton()
+        }
         Job.last?.takeIf { !busy }?.let { (uri, video) ->
             Box(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(16.dp)).background(CardBg)
                 .clickable { openInGallery(ctx, uri, video) }, contentAlignment = Alignment.Center) {
@@ -459,10 +454,10 @@ fun editPhotoAny(ctx: Context, media: Uri, prompt: String, frames: Int, onProgre
 
 /** Photo + prompt -> video with LTX-Video on the GPU. */
 fun photoToVideo(ctx: Context, media: Uri, prompt: String, frames: Int, onProgress: (Float) -> Unit): Result {
-    val best = Job.bestVideo
-    val dir = if (best) ensureWan(ctx) { f -> Job.status = "Downloading the best-quality video AI (about 8 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
-        else ensureLtx(ctx) { f -> Job.status = "Downloading the video AI (about 6.7 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
-    val f = ltxVideo(ctx, dir, loadBitmap(ctx, media), media, prompt, frames, best) { s, p -> Job.status = s; onProgress(p) }
+    val dir = ensureLtx(ctx) { f -> Job.status = "Downloading the video AI (about 6.7 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+    // Small video models follow long, concrete prompts much better: expand short ideas with the local prompt helper.
+    val full = if (prompt.split(Regex("\\s+")).size < 25) runCatching { improvePrompt(ctx, prompt, true) { Job.status = it } }.getOrDefault(prompt).ifBlank { prompt } else prompt
+    val f = ltxVideo(ctx, dir, loadBitmap(ctx, media), media, full, frames) { s, p -> Job.status = s; onProgress(p) }
     return Result("Done! Saved to Gallery (DCIM/FaceStudio) 🎉", save(ctx, f, true), true)
 }
 
@@ -470,6 +465,16 @@ fun loadBitmap(ctx: Context, uri: Uri): Bitmap =
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, uri)) { d, _, _ ->
         d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     }.copy(Bitmap.Config.ARGB_8888, false)
+
+/** Ends the running job. The AI engines cannot be interrupted mid-run, so this ends the app's process; nothing is saved. */
+@Composable
+fun StopButton() {
+    val ctx = LocalContext.current
+    Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0x33FF5A5A)).clickable {
+        ctx.stopService(android.content.Intent(ctx, RenderService::class.java))
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }.padding(horizontal = 16.dp, vertical = 10.dp)) { Text("⏹  Stop", color = Color(0xFFFF8A8A), fontWeight = FontWeight.SemiBold) }
+}
 
 /** Asks Android (and OnePlus battery saving) not to stop the overnight job. */
 fun keepAwake(ctx: Context) {
