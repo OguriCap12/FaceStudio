@@ -28,22 +28,19 @@ fun ensureKlein(ctx: Context, onProgress: (Float) -> Unit): File {
     return dir
 }
 
-/** Edits [photo] (long side 768 px) as [prompt] says. If the GPU closed the app last time, runs on the CPU. */
+/** Edits [photo] (long side 768 px) as [prompt] says, on the CPU. */
 fun kleinEdit(dir: File, photo: Bitmap, prompt: String): Bitmap {
     SdCppNative.ensureLoaded()
     val s = 768f / maxOf(photo.width, photo.height)
     val w = ((photo.width * s).toInt() / 64 * 64).coerceAtLeast(64); val h = ((photo.height * s).toInt() / 64 * 64).coerceAtLeast(64)
     val rgb = toRgb(Bitmap.createScaledBitmap(photo, w, h, true))
     // A native GPU crash cannot be caught: mark the try, and fall back to the CPU if the app died during it.
-    val marker = File(dir, "gpu_trying"); val gpuBad = File(dir, "gpu_bad")
-    if (marker.exists()) { gpuBad.createNewFile(); marker.delete() }
-    val gpu = !gpuBad.exists() && SdCppNative.nativeListDevices().contains("Vulkan")
-    if (gpu) marker.createNewFile()
-    val out = try {
+    // Always the main processor (CPU): the GPU path ran out of memory on 8 GB phones.
+    val out = run {
         KleinNative.edit("", File(dir, KLEIN.keys.elementAt(0)).path, File(dir, KLEIN.keys.elementAt(1)).path, File(dir, KLEIN.keys.elementAt(2)).path,
-            if (gpu) "te=CPU,diffusion=Vulkan0,vae=CPU" else "CPU", AI_THREADS, prompt, "", rgb, null, true, w, h, 4, 1f, 1f,
+            "CPU", AI_THREADS, prompt, "", rgb, null, true, w, h, 4, 1f, 1f,
             (0..Int.MAX_VALUE).random().toLong())
-    } finally { marker.delete() }
+    }
         ?: error(KleinNative.lastError().ifBlank { "Photo edit failed" })
     return toBitmap(out, w, h)
 }
@@ -75,15 +72,12 @@ fun sd15Edit(dir: File, photo: Bitmap, mask: Bitmap?, prompt: String, strength: 
     val sq = square512(photo)
     val m = mask?.let { b -> val px = IntArray(512 * 512).also { b.getPixels(it, 0, 512, 0, 0, 512, 512) }
         ByteArray(px.size) { i -> if ((px[i] shr 16 and 255) > 127) 255.toByte() else 0 } }
-    val marker = File(dir, "gpu_trying"); val gpuBad = File(dir, "gpu_bad")
-    if (marker.exists()) { gpuBad.createNewFile(); marker.delete() }
-    val gpu = !gpuBad.exists() && SdCppNative.nativeListDevices().contains("Vulkan")
-    if (gpu) marker.createNewFile()
-    val out = try {
-        KleinNative.edit(File(dir, SD15).path, "", "", "", if (gpu) "te=CPU,diffusion=Vulkan0,vae=CPU" else "CPU", AI_THREADS,
+    // Always the main processor (CPU): the GPU path ran out of memory on 8 GB phones.
+    val out = run {
+        KleinNative.edit(File(dir, SD15).path, "", "", "", "CPU", AI_THREADS,
             prompt, "blurry, lowres, bad anatomy, deformed, extra fingers, watermark, text", toRgb(sq), m, false,
             512, 512, steps, 7f, strength, (0..Int.MAX_VALUE).random().toLong())
-    } finally { marker.delete() }
+    }
         ?: error(KleinNative.lastError().ifBlank { "Photo edit failed" })
     return toBitmap(out, 512, 512)
 }
