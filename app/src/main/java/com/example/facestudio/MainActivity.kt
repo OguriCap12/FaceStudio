@@ -100,6 +100,12 @@ fun Studio() {
     }
     val pickBg = rememberLauncherForActivityResult(PickVisualMedia()) { it?.let { u -> bg = loadBitmap(ctx, u) } }
     val img = PickVisualMediaRequest(PickVisualMedia.ImageOnly)
+    var editPic by remember { mutableStateOf<Uri?>(null) }
+    var editThumb by remember { mutableStateOf<Bitmap?>(null) }
+    var prompt by remember { mutableStateOf("") }
+    val pickEdit = rememberLauncherForActivityResult(PickVisualMedia()) { u ->
+        if (u != null) { editPic = u; editThumb = runCatching { loadBitmap(ctx, u) }.getOrNull(); Job.status = null }
+    }
 
     Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding().navigationBarsPadding()
         .verticalScroll(rememberScrollState()).padding(20.dp),
@@ -199,6 +205,26 @@ fun Studio() {
                 Job.bench = true; Job.busy = true; Job.progress = 0f; Job.status = "Starting the speed test…"
                 RenderService.start(ctx)
             }.padding(8.dp))
+        Spacer(Modifier.height(10.dp))
+        Text("Edit a photo with words", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+        Text("Pick a photo, say what to change. Square, 256 px. About 6–10 min per edit, runs in the background. First time downloads about 7.5 GB.",
+            color = Muted, fontSize = 13.sp)
+        Step(5, "Photo to edit", if (editPic == null) "Tap to pick a photo" else "Photo ready · tap to change",
+            editPic != null, editThumb) { pickEdit.launch(img) }
+        OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(), placeholder = { Text("e.g. make her stand up, sunny day") },
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White,
+                focusedBorderColor = Color(0xFFEC4899), unfocusedBorderColor = Color(0xFF2A2438)))
+        val canEdit = editPic != null && prompt.isNotBlank() && !busy && !scanning
+        Box(Modifier.fillMaxWidth().height(58.dp).clip(RoundedCornerShape(18.dp))
+            .background(if (canEdit) Accent else Brush.linearGradient(listOf(CardBg, CardBg)))
+            .clickable(enabled = canEdit) {
+                if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                Job.media = editPic; Job.editPrompt = prompt.trim()
+                Job.busy = true; Job.progress = 0f; Job.status = "Starting…"
+                RenderService.start(ctx)
+            }, contentAlignment = Alignment.Center) {
+            Text("🪄  Edit photo", color = if (canEdit) Color.White else Muted, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        }
         status?.takeIf { !busy && !scanning }?.let { s ->
             val err = s.startsWith("Error") || s.startsWith("No face")
             Text(s, color = if (err) Color(0xFFFF8A8A) else Color(0xFF7CE3A1), fontSize = 14.sp,
@@ -268,6 +294,17 @@ fun generate(ctx: Context, media: Uri, people: List<Person>, faces: Map<Int, Bit
             }
         }
     }
+}
+
+/** Photo + prompt edit with FLUX.2 klein. Progress: download first, then the 4 steps (step counter from the status). */
+fun editPhoto(ctx: Context, media: Uri, prompt: String, onProgress: (Float) -> Unit): Result {
+    val dir = ensureFlux(ctx) { f -> Job.status = "Downloading the photo editing AI (about 7.5 GB, only the first time)… ${(f * 100).toInt()}%"; onProgress(f) }
+    onProgress(0f)
+    var n = 0
+    val out = fluxEdit(dir, loadBitmap(ctx, media), prompt) { Job.status = it; onProgress(minOf(.99f, ++n / 22f)) }
+    val f = File(ctx.cacheDir, "faceStudioEdit_${System.currentTimeMillis()}.png")
+    f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    return Result("Done! Saved to Pictures/FaceStudio 🎉", save(ctx, f, false), false)
 }
 
 fun loadBitmap(ctx: Context, uri: Uri): Bitmap =

@@ -8,7 +8,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.example.facestudio"
-        minSdk = 29; targetSdk = 35; versionCode = 20; versionName = "4.5"
+        minSdk = 29; targetSdk = 35; versionCode = 21; versionName = "5.0"
         ndk { abiFilters += "arm64-v8a" } // phones only: drops x86/32-bit copies of OpenCV and MediaPipe
     }
     // A fixed key kept in the repo, so every build installs on the phone and updates the last one.
@@ -24,7 +24,7 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
-    packaging { jniLibs.useLegacyPackaging = true } // compressed native libs: smaller download, same speed
+    packaging { jniLibs { useLegacyPackaging = true; pickFirsts += setOf("**/libc++_shared.so") } } // compressed native libs: smaller download, same speed
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -41,6 +41,7 @@ dependencies {
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     implementation("org.opencv:opencv:4.10.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    implementation("com.google.ai.edge.litert:litert:2.1.5")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
 }

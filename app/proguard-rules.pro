@@ -7,3 +7,4 @@
 -keep class com.google.common.flogger.** { *; }
 -keep class com.google.common.** { *; }
 -keep class ai.onnxruntime.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
