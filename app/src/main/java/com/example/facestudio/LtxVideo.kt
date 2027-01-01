@@ -45,7 +45,7 @@ fun ltxVideo(ctx: Context, dir: File, photo: Bitmap, src: Uri, prompt: String, f
     val files = if (best) WAN_URLS.keys.toList() else LTX_FILES
     SdCppNative.ensureLoaded()
     android.system.Os.setenv("GGML_OPENCL_KERNEL_CACHE_DIR", File(ctx.cacheDir, "ggml-cl-cache").absolutePath, false)
-    val (w, h) = (if (best) 960 to 544 else 512 to 320).let { (a, b) -> if (photo.height > photo.width) b to a else a to b }
+    val (w, h) = (if (best) 640 to 480 else 512 to 320).let { (a, b) -> if (photo.height > photo.width) b to a else a to b }
     onStatus("Loading the video AI…", 0f)
     // T5 on the CPU (some mobile Vulkan drivers fail on its K-quant matmuls); transformer and VAE on the GPU.
     val gpu = SdCppNative.nativeListDevices().contains("Vulkan")
